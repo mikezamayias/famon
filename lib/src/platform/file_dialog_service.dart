@@ -17,16 +17,25 @@ import 'package:process/process.dart';
 @injectable
 class FileDialogService implements FileDialogInterface {
   /// Creates a new file dialog service.
-  FileDialogService({ProcessManager? processManager, Logger? logger})
-      : _processManager = processManager ?? const LocalProcessManager(),
-        _logger = logger;
+  ///
+  /// [operatingSystem] defaults to [Platform.operatingSystem] and lets tests
+  /// pick which dialog runs.
+  FileDialogService({
+    ProcessManager? processManager,
+    Logger? logger,
+    @ignoreParam String? operatingSystem,
+  })  : _processManager = processManager ?? const LocalProcessManager(),
+        _logger = logger,
+        _operatingSystem = operatingSystem ?? Platform.operatingSystem;
 
   final ProcessManager _processManager;
   final Logger? _logger;
+  final String _operatingSystem;
 
   @override
-  bool get isSupported =>
-      Platform.isMacOS || Platform.isLinux || Platform.isWindows;
+  bool get isSupported => const {'macos', 'linux', 'windows'}.contains(
+        _operatingSystem,
+      );
 
   @override
   Future<String?> showSaveDialog({
@@ -34,15 +43,16 @@ class FileDialogService implements FileDialogInterface {
     String? initialDirectory,
   }) async {
     try {
-      if (Platform.isMacOS) {
-        return await _showMacOSDialog(defaultFileName, initialDirectory);
-      } else if (Platform.isLinux) {
-        return await _showLinuxDialog(defaultFileName, initialDirectory);
-      } else if (Platform.isWindows) {
-        return await _showWindowsDialog(defaultFileName, initialDirectory);
+      switch (_operatingSystem) {
+        case 'macos':
+          return await _showMacOSDialog(defaultFileName, initialDirectory);
+        case 'linux':
+          return await _showLinuxDialog(defaultFileName, initialDirectory);
+        case 'windows':
+          return await _showWindowsDialog(defaultFileName, initialDirectory);
       }
       // Fallback to terminal prompt
-      return promptForPath(defaultFileName: defaultFileName);
+      return await promptForPath(defaultFileName: defaultFileName);
     } on Exception catch (e) {
       _logger?.statusDetail(
         'Native file dialog failed; using terminal prompt: $e',
@@ -54,14 +64,18 @@ class FileDialogService implements FileDialogInterface {
   @override
   Future<String?> promptForPath({String? defaultFileName}) async {
     final fileName = defaultFileName ?? _generateDefaultFileName();
-    if (stdout.hasTerminal) {
-      _logger?.prompt('Enter file path [$fileName]: ');
+    final message = 'Enter file path [$fileName]: ';
+    final logger = _logger;
+    final String? input;
+    if (stdout.hasTerminal && logger != null) {
+      // The logger reads the line itself and returns it.
+      input = logger.prompt(message);
     } else {
-      // Keep a piped stdout free for event lines.
-      stderr.write('Enter file path [$fileName]: ');
+      // Ask on stderr so a piped stdout stays free for event lines.
+      stderr.write(message);
+      input = stdin.readLineSync();
     }
 
-    final input = stdin.readLineSync();
     if (input == null || input.isEmpty) {
       return fileName;
     }

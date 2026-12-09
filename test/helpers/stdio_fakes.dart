@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:mocktail/mocktail.dart';
@@ -25,17 +26,38 @@ MockStdout pipedStdout(Future<void> Function() readerDone) {
 }
 
 /// A log process whose stdout is `logcat`. Killing it closes `logcat`, as
-/// the output of a real process ends when it is killed.
+/// the output of a real process ends when it is killed. Its exit code is
+/// `0` when `logcat` is closed and `-15` (SIGTERM) when it was killed.
 ({MockProcess process, StreamController<List<int>> logcat}) fakeLogProcess() {
   final process = MockProcess();
   final logcat = StreamController<List<int>>();
+  var killed = false;
   when(() => process.stdout).thenAnswer((_) => logcat.stream);
   when(() => process.stderr).thenAnswer((_) => const Stream.empty());
+  when(() => process.exitCode)
+      .thenAnswer((_) => logcat.done.then((_) => killed ? -15 : 0));
   when(process.kill).thenAnswer((_) {
+    killed = true;
     unawaited(logcat.close());
     return true;
   });
   return (process: process, logcat: logcat);
+}
+
+/// A log process that prints [stderrLine] to stderr and exits at once with
+/// [exitCode], as `adb logcat` does when two devices are attached and
+/// `ANDROID_SERIAL` is unset.
+MockProcess exitedLogProcess({
+  int exitCode = 1,
+  String stderrLine = 'adb: error: more than one device/emulator',
+}) {
+  final process = MockProcess();
+  when(() => process.stdout).thenAnswer((_) => const Stream.empty());
+  when(() => process.stderr)
+      .thenAnswer((_) => Stream.value(utf8.encode('$stderrLine\n')));
+  when(() => process.exitCode).thenAnswer((_) async => exitCode);
+  when(process.kill).thenReturn(true);
+  return process;
 }
 
 /// The error stdout reports when the reader of its pipe has gone away.

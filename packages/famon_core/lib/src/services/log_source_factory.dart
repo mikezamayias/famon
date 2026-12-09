@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:famon_core/src/models/platform_type.dart';
+import 'package:famon_core/src/services/android_logcat_start_time.dart';
 import 'package:famon_core/src/services/interfaces/log_source_interface.dart';
 import 'package:famon_core/src/shared/status_logger.dart';
 import 'package:injectable/injectable.dart';
@@ -160,8 +161,14 @@ class _AndroidLogSource implements LogSourceInterface {
   String get platformDisplayName => 'Android';
 
   @override
-  Future<Process> startLogStream({bool verbose = false}) async {
+  Future<Process> startLogStream({
+    bool verbose = false,
+    bool replay = true,
+  }) async {
     final args = <String>['adb', 'logcat', '-v', 'time'];
+    if (!replay) {
+      args.addAll(['-T', await androidLogcatStartTime(_processManager)]);
+    }
     if (!verbose) {
       args.addAll([
         '-s',
@@ -246,6 +253,8 @@ class _AndroidLogSource implements LogSourceInterface {
         '   adb shell setprop log.tag.FA VERBOSE',
         '   adb shell setprop log.tag.FA-SVC VERBOSE',
         '4. Open your app and trigger events; then try again.',
+        '5. With more than one device attached, choose one:',
+        '   export ANDROID_SERIAL=<serial from adb devices>',
       ];
 
   @override
@@ -280,7 +289,10 @@ class _IosSimulatorLogSource implements LogSourceInterface {
   String get platformDisplayName => 'iOS Simulator';
 
   @override
-  Future<Process> startLogStream({bool verbose = false}) async {
+  Future<Process> startLogStream({
+    bool verbose = false,
+    bool replay = true,
+  }) async {
     // xcrun simctl spawn booted log stream
     //   --level debug
     //   --predicate 'subsystem contains "firebase" OR ...'
@@ -364,7 +376,10 @@ class _IosDeviceLogSource implements LogSourceInterface {
   String get platformDisplayName => 'iOS Device';
 
   @override
-  Future<Process> startLogStream({bool verbose = false}) async {
+  Future<Process> startLogStream({
+    bool verbose = false,
+    bool replay = true,
+  }) async {
     // idevicesyslog -m "FirebaseAnalytics"
     final args = <String>['idevicesyslog'];
     if (!verbose) {

@@ -19,7 +19,15 @@ abstract class LogSourceInterface {
   /// for consuming stdout/stderr and terminating the process.
   ///
   /// [verbose] enables additional log output beyond Firebase Analytics events.
-  Future<Process> startLogStream({bool verbose = false});
+  ///
+  /// [replay] keeps lines the platform logged before the stream started.
+  /// When `false`, Android starts from the device's current time. iOS
+  /// Simulator and iOS device streams always start from now, so they ignore
+  /// it.
+  ///
+  /// Wrap the returned process in a `LogProcessTracker` to tell a stop you
+  /// asked for from the process ending on its own with an error.
+  Future<Process> startLogStream({bool verbose = false, bool replay = true});
 
   /// Enable debug mode for analytics on the platform.
   ///

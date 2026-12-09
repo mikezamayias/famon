@@ -84,6 +84,12 @@ class MonitorCommand extends Command<int> {
             'before monitoring.',
       )
       ..addFlag(
+        'replay',
+        defaultsTo: true,
+        help: 'Replay existing buffered log lines on Android before '
+            'streaming new events. Use --no-replay to only show new events.',
+      )
+      ..addFlag(
         'raise-log-levels',
         negatable: false,
         help: 'Raise log levels to VERBOSE before monitoring.',
@@ -161,6 +167,7 @@ class MonitorCommand extends Command<int> {
     final enableDebugFor = argResults?['enable-debug'] as String?;
     final raiseLogLevels = argResults?['raise-log-levels'] as bool? ?? false;
     final noShortcuts = argResults?['no-shortcuts'] as bool? ?? false;
+    final replay = argResults?['replay'] as bool? ?? true;
     final globalParamNames =
         ((argResults?['global-params'] as List<String>?) ?? <String>[]).toSet();
     final showOnlyParamNames =
@@ -261,7 +268,13 @@ class MonitorCommand extends Command<int> {
 
     try {
       // Start log stream using platform-specific log source
-      final process = await _logSource.startLogStream(verbose: verbose);
+      final process = await _logSource.startLogStream(
+        verbose: verbose,
+        replay: replay,
+      );
+      // Reads the process's stderr and tells a stop asked for here from
+      // the process ending on its own with an error.
+      final logProcess = LogProcessTracker(process);
 
       // If nothing shows up for a while, guide the user with
       // platform-specific tips
@@ -305,7 +318,7 @@ class MonitorCommand extends Command<int> {
         suggestionsTimer?.cancel();
         unawaited(keyboardSub?.cancel());
         _keyboardInput?.dispose();
-        process.kill();
+        logProcess.stop();
         if (triggerQuit && !(_quitCompleter?.isCompleted ?? true)) {
           _quitCompleter!.complete();
         }
@@ -357,10 +370,14 @@ class MonitorCommand extends Command<int> {
         onWarning: _logger.warn,
       );
 
+      // Set when the log stream ends by itself rather than through a
+      // stop asked for here.
+      var streamEnded = false;
       final pipelineFuture = pipeline
           .run(
         stdout: process.stdout,
-        stderr: process.stderr,
+        // `logProcess` reads stderr.
+        stderr: const Stream<List<int>>.empty(),
         verbose: verbose,
         onResult: (result) {
           switch (result) {
@@ -396,7 +413,9 @@ class MonitorCommand extends Command<int> {
           return true;
         },
       )
-          .catchError((Object e) {
+          .then((_) {
+        streamEnded = true;
+      }).catchError((Object e) {
         _logger.err('Error reading log stream: $e');
       }).whenComplete(() {
         // Stream closed (process exited or pipeline saw an error).
@@ -410,12 +429,21 @@ class MonitorCommand extends Command<int> {
       // Wait for quit signal or stream completion
       await _quitCompleter!.future;
 
+      // Q, a signal or a closed output pipe stop the session on purpose.
+      // A stream that ended by itself may mean the log process failed.
+      final failure = streamEnded ? await logProcess.unexpectedExit() : null;
+
       // Tear down: kill the child process so the pipeline exits its
       // await loop, then cancel signal subscriptions.
       cleanup();
       await pipelineFuture;
       unawaited(sigintSub.cancel());
       unawaited(sigtermSub.cancel());
+
+      if (failure != null) {
+        _reportUnexpectedExit(failure);
+        return 1;
+      }
     } on ProcessException catch (e, stackTrace) {
       // Handle adb process failures with specific guidance
       _logger
@@ -448,6 +476,22 @@ class MonitorCommand extends Command<int> {
     }
 
     return 0;
+  }
+
+  /// Prints why the log process ended and how to fix it, all on stderr so
+  /// a piped stdout keeps only event lines.
+  void _reportUnexpectedExit(LogProcessExit failure) {
+    _logger.err(
+      '❌ ${_logSource.platformDisplayName} log stream stopped unexpectedly '
+      '(exit code ${failure.exitCode})',
+    );
+    for (final line in failure.errorOutput) {
+      _logger.statusErr('   $line');
+    }
+    _logger.statusErr('Troubleshooting steps:');
+    for (final tip in _logSource.getTroubleshootingTips()) {
+      _logger.statusErr('  $tip');
+    }
   }
 
   /// Display session statistics

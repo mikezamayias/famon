@@ -113,15 +113,46 @@ void main() {
       );
     });
 
-    test('verbose log filter includes iOS Firebase/Analytics lines', () {
-      // The verbose-line heuristic moved from `MonitorCommand` into
-      // `MonitoringPipeline` as part of the monitor-loop extraction.
-      expect(
-        MonitoringPipeline.isFirebaseRelatedLogLine(
-          '[Firebase/Analytics][I-ACS023073] Debug mode is enabled.',
-        ),
-        isTrue,
-      );
+    // The verbose-line heuristic moved from `MonitorCommand` into
+    // `MonitoringPipeline` as part of the monitor-loop extraction.
+    group('verbose log filter', () {
+      const firebaseLines = {
+        'Android FA tag': '12-25 10:30:45.123 V/FA      ( 1234): Connected',
+        'Android FA-SVC tag':
+            '12-25 10:30:45.123 I/FA-SVC  ( 1234): Logging event',
+        'Android I/FA prefix': 'I/FA: App measurement initialized',
+        'Android D/FA prefix': 'D/FA: Setting user property',
+        'Crashlytics': 'I/FirebaseCrashlytics: Initializing',
+        'iOS FirebaseAnalytics': '[FirebaseAnalytics][I-ACS023051] Logging',
+        'iOS Firebase/Analytics':
+            '[Firebase/Analytics][I-ACS023073] Debug mode is enabled.',
+        'iOS FIRAnalytics': 'FIRAnalytics: event logged',
+      };
+      const otherLines = {
+        'another Android tag':
+            '12-25 10:30:45.123 D/ActivityManager( 123): Start proc',
+        'FA inside a longer word': 'FAST boot completed',
+        'another Firebase SDK': 'FirebaseAuth: signed in',
+        'an empty line': '',
+      };
+
+      firebaseLines.forEach((name, line) {
+        test('includes $name lines', () {
+          expect(MonitoringPipeline.isFirebaseRelatedLogLine(line), isTrue);
+        });
+      });
+
+      otherLines.forEach((name, line) {
+        test('excludes $name', () {
+          expect(MonitoringPipeline.isFirebaseRelatedLogLine(line), isFalse);
+        });
+      });
+    });
+
+    test('replays the log buffer unless --no-replay is given', () {
+      expect(command.argParser.parse([])['replay'], isTrue);
+      expect(command.argParser.parse(['--replay'])['replay'], isTrue);
+      expect(command.argParser.parse(['--no-replay'])['replay'], isFalse);
     });
   });
 
@@ -158,7 +189,10 @@ void main() {
       when(() => logSource.platformDisplayName).thenReturn('Android');
       when(logSource.checkToolsAvailable).thenAnswer((_) async => true);
       when(
-        () => logSource.startLogStream(verbose: any(named: 'verbose')),
+        () => logSource.startLogStream(
+          verbose: any(named: 'verbose'),
+          replay: any(named: 'replay'),
+        ),
       ).thenAnswer((_) async => process);
 
       final logSourceFactory = MockLogSourceFactory();
@@ -322,7 +356,10 @@ void main() {
     test('sends the adb start-failure hints to stderr when piped', () async {
       when(() => logger.level).thenReturn(Level.verbose);
       when(
-        () => logSource.startLogStream(verbose: any(named: 'verbose')),
+        () => logSource.startLogStream(
+          verbose: any(named: 'verbose'),
+          replay: any(named: 'replay'),
+        ),
       ).thenThrow(const ProcessException('adb', [], 'adb: not found'));
 
       final status = await runMonitor(devNullStdin(), () async {});
@@ -342,6 +379,73 @@ void main() {
       ).called(1);
       verifyNever(() => logger.info(any()));
       verifyNever(() => logger.detail(any()));
+    });
+
+    test('starts the log stream with replay by default', () async {
+      await runMonitor(devNullStdin(), logcat.close);
+
+      verify(() => logSource.startLogStream()).called(1);
+    });
+
+    test('starts the log stream without replay for --no-replay', () async {
+      await runMonitor(
+        devNullStdin(),
+        logcat.close,
+        extraArgs: ['--no-replay'],
+      );
+
+      verify(() => logSource.startLogStream(replay: false)).called(1);
+    });
+
+    group('when the log process exits at once with an error', () {
+      setUp(() {
+        when(
+          () => logSource.startLogStream(
+            verbose: any(named: 'verbose'),
+            replay: any(named: 'replay'),
+          ),
+        ).thenAnswer((_) async => exitedLogProcess());
+        when(logSource.getTroubleshootingTips)
+            .thenReturn(['1. Confirm device is connected: adb devices']);
+      });
+
+      for (final stdoutIsTerminal in [false, true]) {
+        test(
+            'reports it on stderr and exits 1 '
+            '(stdout is ${stdoutIsTerminal ? 'a terminal' : 'piped'})',
+            () async {
+          when(() => stdout.hasTerminal).thenReturn(stdoutIsTerminal);
+
+          final status = await runMonitor(devNullStdin(), () async {});
+
+          expect(status, 1);
+          verify(
+            () => logger.err(
+              '❌ Android log stream stopped unexpectedly (exit code 1)',
+            ),
+          ).called(1);
+          verify(
+            () => logger.err(
+              '   adb: error: more than one device/emulator',
+              style: any(named: 'style'),
+            ),
+          ).called(1);
+          verify(
+            () => logger.err(
+              '  1. Confirm device is connected: adb devices',
+              style: any(named: 'style'),
+            ),
+          ).called(1);
+          verifyNever(() => logger.info(any(that: contains('adb'))));
+        });
+      }
+    });
+
+    test('exits 0 when the log process ends with code 0', () async {
+      final status = await runMonitor(devNullStdin(), logcat.close);
+
+      expect(status, 0);
+      verifyNever(() => logger.err(any(that: contains('unexpectedly'))));
     });
 
     test('sends the banner to stderr and events to stdout', () async {

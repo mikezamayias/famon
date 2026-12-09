@@ -3,6 +3,8 @@
 # Answers the adb calls `famon monitor` makes and streams one canned
 # Firebase Analytics logcat line every 0.2 s until its stdout closes.
 # PROBE_ADB_FAIL=version makes `adb version` fail, as when adb is unusable.
+# PROBE_ADB_FAIL=logcat makes `adb logcat` exit 1 at once, as when two
+# devices are attached and ANDROID_SERIAL is unset.
 case "${1:-}" in
   version)
     [ "${PROBE_ADB_FAIL:-}" = version ] && exit 1
@@ -14,6 +16,10 @@ case "${1:-}" in
   shell)
     ;;
   logcat)
+    if [ "${PROBE_ADB_FAIL:-}" = logcat ]; then
+      echo 'adb: error: more than one device/emulator' >&2
+      exit 1
+    fi
     [ -n "${PROBE_PIDFILE:-}" ] && echo $$ >"$PROBE_PIDFILE"
     i=0
     while :; do

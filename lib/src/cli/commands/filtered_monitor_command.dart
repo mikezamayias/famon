@@ -108,6 +108,12 @@ class FilteredMonitorCommand extends Command<int> {
       )
       ..addFlag('no-color', negatable: false, help: 'Disables colorful output.')
       ..addFlag(
+        'replay',
+        defaultsTo: true,
+        help: 'Replay existing buffered log lines on Android before '
+            'streaming new events. Use --no-replay to only show new events.',
+      )
+      ..addFlag(
         'raw',
         abbr: 'r',
         negatable: false,
@@ -162,6 +168,7 @@ class FilteredMonitorCommand extends Command<int> {
     final statsOnly = argResults?['stats-only'] as bool? ?? false;
     final noColor = argResults?['no-color'] as bool? ?? false;
     final rawOutput = argResults?['raw'] as bool? ?? false;
+    final replay = argResults?['replay'] as bool? ?? true;
     final showOnlyParamNames =
         ((argResults?['show-only-params'] as List<String>?) ?? <String>[])
             .toSet();
@@ -201,21 +208,26 @@ class FilteredMonitorCommand extends Command<int> {
     _logger.status('📱 Connecting to adb logcat...');
 
     try {
-      // Start adb logcat process
+      // Start adb logcat process. Without replay, logcat starts at the
+      // device's current time instead of printing its buffered lines.
       final process = await _processManager.start([
         'adb',
         'logcat',
         '-v',
         'time',
+        if (!replay) ...['-T', await androidLogcatStartTime(_processManager)],
         '-s',
         'FA-SVC',
       ]);
+      // Reads adb's stderr and tells a stop asked for here from adb
+      // ending on its own with an error.
+      final logProcess = LogProcessTracker(process);
 
       // Setup signal handlers for graceful shutdown
       StreamSubscription<ProcessSignal>? sigintSub;
       StreamSubscription<ProcessSignal>? sigtermSub;
       void cleanup() {
-        process.kill();
+        logProcess.stop();
       }
 
       sigintSub = ProcessSignal.sigint.watch().listen((_) {
@@ -246,9 +258,11 @@ class FilteredMonitorCommand extends Command<int> {
       );
 
       var eventCount = 0;
+      var limitReached = false;
       await pipeline.run(
         stdout: process.stdout,
-        stderr: process.stderr,
+        // `logProcess` reads stderr.
+        stderr: const Stream<List<int>>.empty(),
         verbose: false,
         onResult: (result) async {
           if (result is! LogEventResult) {
@@ -292,11 +306,17 @@ class FilteredMonitorCommand extends Command<int> {
           // Apply limit.
           if (limit != null && eventCount >= limit) {
             _logger.status('\n\uD83D\uDCCA Reached limit of $limit events');
+            limitReached = true;
             return false;
           }
           return true;
         },
       );
+
+      // A signal or a closed output pipe stop adb on purpose, and so does
+      // a reached `--limit`. Otherwise adb ended by itself and may have
+      // failed.
+      final failure = limitReached ? null : await logProcess.unexpectedExit();
 
       // Kill the adb process now that the pipeline has finished, so
       // it does not keep running after a `--limit` early-exit (the
@@ -305,6 +325,11 @@ class FilteredMonitorCommand extends Command<int> {
       cleanup();
       unawaited(sigintSub.cancel());
       unawaited(sigtermSub.cancel());
+
+      if (failure != null) {
+        _reportUnexpectedExit(failure);
+        return 1;
+      }
     } on Object catch (e) {
       if (e.toString().contains('adb')) {
         _logger
@@ -321,6 +346,22 @@ class FilteredMonitorCommand extends Command<int> {
     }
 
     return 0;
+  }
+
+  /// Prints why adb ended and how to fix it, all on stderr so a piped
+  /// stdout keeps only event lines.
+  void _reportUnexpectedExit(LogProcessExit failure) {
+    _logger.err(
+      '❌ adb logcat stopped unexpectedly (exit code ${failure.exitCode})',
+    );
+    for (final line in failure.errorOutput) {
+      _logger.statusErr('   $line');
+    }
+    _logger
+      ..statusErr('Troubleshooting steps:')
+      ..statusErr('  1. Confirm a device is connected: adb devices')
+      ..statusErr('  2. With more than one device attached, choose one:')
+      ..statusErr('     export ANDROID_SERIAL=<serial from adb devices>');
   }
 
   Future<int> _showStatsOnly({

@@ -181,6 +181,14 @@ void main() {
         expect(results['raw'], isTrue);
       });
 
+      test('should replay the log buffer unless --no-replay is given', () {
+        final argParser = command.argParser;
+
+        expect(argParser.parse([])['replay'], isTrue);
+        expect(argParser.parse(['--replay'])['replay'], isTrue);
+        expect(argParser.parse(['--no-replay'])['replay'], isFalse);
+      });
+
       test('should handle multiple options together', () {
         final argParser = command.argParser;
         final results = argParser.parse([
@@ -530,6 +538,101 @@ void main() {
             style: any(named: 'style'),
           ),
         ).called(1);
+        verifyNever(() => mockLogger.err(any(that: startsWith('❌'))));
+      });
+
+      Future<int?> runFilter(
+        List<String> args,
+        Future<void> Function() whileRunning,
+      ) =>
+          IOOverrides.runZoned(
+            () async {
+              final result = runner.run(['filter', '--raw', ...args]);
+              await pumpEventQueue();
+              await whileRunning();
+              return result;
+            },
+            stdout: () => stdout,
+          );
+
+      test('replays the log buffer by default', () async {
+        await runFilter([], logcat.close);
+
+        verify(
+          () => mockProcessManager
+              .start(['adb', 'logcat', '-v', 'time', '-s', 'FA-SVC']),
+        ).called(1);
+        verifyNever(() => mockProcessManager.run(any()));
+      });
+
+      test('starts logcat at the device time for --no-replay', () async {
+        when(
+          () => mockProcessManager
+              .run(['adb', 'shell', "date '+%m-%d %H:%M:%S.000'"]),
+        ).thenAnswer(
+          (_) async => ProcessResult(1, 0, '12-09 01:51:07.000\n', ''),
+        );
+
+        await runFilter(['--no-replay'], logcat.close);
+
+        verify(
+          () => mockProcessManager.start([
+            'adb',
+            'logcat',
+            '-v',
+            'time',
+            '-T',
+            '12-09 01:51:07.000',
+            '-s',
+            'FA-SVC',
+          ]),
+        ).called(1);
+      });
+
+      test('reports an adb logcat that exits at once and exits 1', () async {
+        when(() => mockLogger.level).thenReturn(Level.info);
+        when(
+          () => mockProcessManager.start(any()),
+        ).thenAnswer((_) async => exitedLogProcess());
+
+        final status = await runFilter([], () async {});
+
+        expect(status, 1);
+        verify(
+          () => mockLogger.err(
+            '❌ adb logcat stopped unexpectedly (exit code 1)',
+          ),
+        ).called(1);
+        verify(
+          () => mockLogger.err(
+            '   adb: error: more than one device/emulator',
+            style: any(named: 'style'),
+          ),
+        ).called(1);
+        verify(
+          () => mockLogger.err(
+            '     export ANDROID_SERIAL=<serial from adb devices>',
+            style: any(named: 'style'),
+          ),
+        ).called(1);
+        verifyNever(() => mockLogger.info(any()));
+      });
+
+      test('exits 0 when adb logcat ends with code 0', () async {
+        final status = await runFilter([], logcat.close);
+
+        expect(status, 0);
+        verifyNever(() => mockLogger.err(any(that: startsWith('❌'))));
+      });
+
+      test('exits 0 without an error when --limit stops adb', () async {
+        final status = await runFilter(['--limit', '1'], () async {
+          logcat.add(utf8.encode('event-line\n'));
+          await pumpEventQueue();
+        });
+
+        expect(status, 0);
+        verify(process.kill).called(greaterThan(0));
         verifyNever(() => mockLogger.err(any(that: startsWith('❌'))));
       });
 

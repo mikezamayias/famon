@@ -9,6 +9,8 @@
 # Case B: famon monitor --raw </dev/null | head -5
 # Case C: famon monitor --raw </dev/null 2>&1 | head -N, for N = 1, 2 and 6
 # Case D: adb is unusable, stdout to a file: stdout stays empty, hints on stderr
+# Case E: adb logcat exits 1 at once (two devices attached): famon monitor and
+#         famon filter exit 1, stdout stays empty, the adb error is on stderr
 set -u
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -121,6 +123,20 @@ check "stderr names the missing tools" grep -q 'Required tools not available for
 check "stderr holds the install hints" grep -q 'Android SDK platform-tools are required' "$out/d.err"
 check "no stack trace or unhandled exception" no_crash_text "$out/d.err"
 kill_leftovers
+
+for cmd in monitor filter; do
+  echo "== Case E: adb logcat exits 1, famon $cmd --raw </dev/null >file"
+  PROBE_ADB_FAIL=logcat dart run bin/famon.dart "$cmd" --raw </dev/null >"$out/e.out" 2>"$out/e.err" &
+  job=$!
+  if ended_within "$job" 20; then wait "$job"; status=$?; else status=timeout; fi
+  check "famon $cmd exits with status 1 (got $status)" [ "$status" = 1 ]
+  check "stdout is empty" [ ! -s "$out/e.out" ]
+  check "stderr says the log stream stopped" grep -q 'stopped unexpectedly (exit code 1)' "$out/e.err"
+  check "stderr holds the adb error" grep -q 'more than one device/emulator' "$out/e.err"
+  check "stderr holds the ANDROID_SERIAL hint" grep -q 'ANDROID_SERIAL' "$out/e.err"
+  check "no stack trace or unhandled exception" no_crash_text "$out/e.err"
+  kill_leftovers
+done
 
 rm -rf "$out"
 rmdir "$repo/build" 2>/dev/null

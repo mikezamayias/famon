@@ -27,6 +27,11 @@ extension StatusLogger on Logger {
     }
   }
 
+  /// Writes a status line unstyled to stderr even when stdout is a
+  /// terminal, for error details and hints that must never mix with event
+  /// lines.
+  void statusErr(String? message) => err(message, style: _unstyled);
+
   /// Like [status], for lines that [Logger.success] would print.
   void statusSuccess(String? message) {
     if (stdout.hasTerminal) {

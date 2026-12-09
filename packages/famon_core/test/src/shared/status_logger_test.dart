@@ -56,6 +56,18 @@ void main() {
       verify(() => logger.err('copied', style: any(named: 'style'))).called(1);
     });
 
+    test('statusErr writes unstyled to stderr even on a terminal', () {
+      when(() => stdout.hasTerminal).thenReturn(true);
+
+      runWithStdout(stdout, () => logger.statusErr('hint'));
+
+      final style = verify(
+        () => logger.err('hint', style: captureAny(named: 'style')),
+      ).captured.single as LogStyle;
+      expect(style('hint'), 'hint');
+      verifyNever(() => logger.info(any()));
+    });
+
     test('statusDetail on stderr appears only at verbose level', () {
       when(() => stdout.hasTerminal).thenReturn(false);
 

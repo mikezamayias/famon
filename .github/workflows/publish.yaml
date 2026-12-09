@@ -130,7 +130,7 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v7
-      - uses: dart-lang/setup-dart@65eb853c7ba17dde3be364c3d2858773e7144260  # v1.7.2
+      - uses: dart-lang/setup-dart@6afc89df92d6eb3834022f73cd65adc8cdfcb92d  # v1.8.1
         with:
           sdk: "3.11.0"
       - name: Prepare package copy
@@ -162,43 +162,42 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v7
-      - uses: dart-lang/setup-dart@65eb853c7ba17dde3be364c3d2858773e7144260  # v1.7.2
+      - uses: dart-lang/setup-dart@6afc89df92d6eb3834022f73cd65adc8cdfcb92d  # v1.8.1
         with:
           sdk: "3.11.0"
-      - name: Read famon_core dependency
-        id: core_dep
-        run: |
-          set -euo pipefail
-          CORE_VERSION="$(grep -E "^[[:space:]]+famon_core:[[:space:]]*\^" pubspec.yaml \
-            | sed "s/.*famon_core:[[:space:]]*\^//" \
-            | tr -d ' ')"
-          if [ -z "$CORE_VERSION" ]; then
-            echo "::error::Could not read famon_core dependency from pubspec.yaml"
-            exit 1
-          fi
-          echo "version=$CORE_VERSION" >> "$GITHUB_OUTPUT"
-      - name: Wait for pub.dev to index famon_core
-        env:
-          CORE_VERSION: ${{ steps.core_dep.outputs.version }}
+      - name: Wait for pub.dev to index a matching famon_core
         run: |
           set -euo pipefail
 
           MAX_ATTEMPTS=30
           SLEEP=10
 
-          echo "Polling pub.dev for famon_core@$CORE_VERSION (max ${MAX_ATTEMPTS} attempts, ${SLEEP}s apart)..."
+          # Any published famon_core the root pubspec.yaml constraint admits
+          # will do, so famon_core 1.6.0 also satisfies famon_core: ^1.5.3.
+          echo "Polling pub.dev for a famon_core version that satisfies the root pubspec.yaml constraint (max ${MAX_ATTEMPTS} attempts, ${SLEEP}s apart)..."
           for i in $(seq 1 "$MAX_ATTEMPTS"); do
-            if curl --fail --silent --show-error \
+            set +e
+            MATCH="$(curl --fail --silent --show-error \
                 "https://pub.dev/api/packages/famon_core" \
-                | grep -q "\"version\":\"$CORE_VERSION\""; then
-              echo "famon_core@$CORE_VERSION is live on pub.dev (attempt $i)."
-              exit 0
-            fi
-            echo "Attempt $i: famon_core@$CORE_VERSION not yet indexed. Sleeping ${SLEEP}s."
+              | dart tool/famon_core_constraint.dart match)"
+            STATUS=$?
+            set -e
+            case "$STATUS" in
+              0)
+                echo "famon_core@$MATCH is live on pub.dev and satisfies the constraint (attempt $i)."
+                exit 0
+                ;;
+              3) echo "Attempt $i: no matching famon_core indexed yet. Sleeping ${SLEEP}s." ;;
+              65)
+                echo "::error::Could not read the famon_core constraint from pubspec.yaml."
+                exit 1
+                ;;
+              *) echo "Attempt $i: pub.dev request failed (status $STATUS). Sleeping ${SLEEP}s." ;;
+            esac
             sleep "$SLEEP"
           done
 
-          echo "::error::famon_core@$CORE_VERSION was not indexed on pub.dev within $((MAX_ATTEMPTS * SLEEP))s. famon CLI publish aborted to avoid resolving the wrong famon_core version."
+          echo "::error::No famon_core version satisfying the root pubspec.yaml constraint was indexed on pub.dev within $((MAX_ATTEMPTS * SLEEP))s. famon CLI publish aborted to avoid resolving the wrong famon_core version."
           exit 1
       - name: Install dependencies
         run: dart pub get

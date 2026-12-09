@@ -10,8 +10,10 @@ coverage:
         if_ci_failed: success
     patch:
       default:
-        target: 0%
-        if_ci_failed: success
+        # Shows how much of each PR's changed code the tests run, without
+        # failing the PR. Raise or make blocking once coverage catches up.
+        target: 50%
+        informational: true
 
 ignore:
   - "**/*.g.dart"

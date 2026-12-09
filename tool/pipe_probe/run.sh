@@ -6,7 +6,7 @@
 #   tool/pipe_probe/run.sh
 #
 # Case A: stdin </dev/null, no --no-shortcuts, stdout to a file, then SIGINT.
-# Case B: famon monitor --raw </dev/null | head -5
+# Case B: famon monitor --raw </dev/null 2>file | head -N, for N = 1 and 5
 # Case C: famon monitor --raw </dev/null 2>&1 | head -N, for N = 1, 2 and 6
 # Case D: adb is unusable, stdout to a file: stdout stays empty, hints on stderr
 # Case E: adb logcat exits 1 at once (two devices attached): famon monitor and
@@ -98,17 +98,24 @@ check "stdout has no ANSI escapes" no_escapes "$out/a.out"
 check "stderr holds only the banner" cmp -s "$out/banner" "$out/a.err"
 kill_leftovers
 
-echo "== Case B: famon monitor --raw </dev/null | head -5"
-run_into_head b 5 "$out/b.err"
-check "all 5 lines are event lines" only_events "$out/b.out"
-check "stderr holds only the banner" cmp -s "$out/banner" "$out/b.err"
-kill_leftovers
-wait "$job" 2>/dev/null
+# stderr goes to its own file here, so a crash after head closes stdout
+# leaves its trace in that file.
+for n in 1 5; do
+  echo "== Case B$n: famon monitor --raw </dev/null 2>file | head -$n"
+  run_into_head "b$n" "$n" "$out/b$n.err"
+  check "all $n lines are event lines" only_events "$out/b$n.out"
+  check "stderr has no stack trace or unhandled exception" no_crash_text "$out/b$n.err"
+  check "stderr holds only the banner" cmp -s "$out/banner" "$out/b$n.err"
+  kill_leftovers
+  wait "$job" 2>/dev/null
+done
 
+# stderr shares the pipe here, so a crash trace would be written into the
+# closed pipe and reach no file. The exit status check in run_into_head is
+# what catches a crash in these cases.
 for n in 1 2 6; do
   echo "== Case C$n: famon monitor --raw </dev/null 2>&1 | head -$n"
   run_into_head "c$n" "$n" -
-  check "no stack trace or unhandled exception" no_crash_text "$out/c$n.out"
   kill_leftovers
   wait "$job" 2>/dev/null
 done

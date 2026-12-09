@@ -1,3 +1,3 @@
 // Maintained manually. Update when releasing.
 /// The current version of the package.
-const packageVersion = '1.5.2';
+const packageVersion = '1.6.0';

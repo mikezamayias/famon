@@ -22,6 +22,35 @@ track — all planned breaking changes are batched into `famon_core 2.0.0`.
 
 <!-- Add entries under: ### Added / Changed / Deprecated / Removed / Fixed / Security -->
 
+## [1.6.0] - 2026-12-09
+
+[1.6.0]: https://github.com/mikezamayias/famon/compare/famon_core-v1.5.2...famon_core-v1.6.0
+
+### Added
+
+- `StatusLogger` extension on `Logger` (`status`, `statusErr`,
+  `statusSuccess`, `statusDetail`, `statusWarn`) to keep piped stdout clean
+  for event lines while sending status output to stderr.
+- `LogProcessTracker` and `androidLogcatStartTime` helpers to track
+  unexpected log process exits (with bounded stderr capture) and support
+  Android `--no-replay` via `LogSourceInterface.startLogStream(replay: false)`.
+
+### Fixed
+
+- `BaseLogParserService` deduplicates `Event logged` confirmation lines
+  that follow a matching `Logging event` line within 2 seconds while still
+  emitting standalone confirmations and back-to-back events (fixes duplicate
+  events on iOS Simulator with Android parity).
+- `LogParserService.cleanValue` and `IosLogParserService.cleanValue` now
+  unwrap only known Bundle type wrappers (`String`, `Long`, `Double`,
+  `Boolean`, `Integer`, `Float`) and strip only matched outer delimiter
+  pairs, preserving values such as `Paper filters (100)` and `Size(XL)`.
+- `parseLogcatTimestamp` now parses year-prefixed iOS timestamps
+  (`YYYY-MM-DD HH:mm:ss.fraction`) so iOS events store the log time instead
+  of the parse time.
+- `LogParserService` strips GA4 debug short codes (e.g. `(_o)`, `(_sn)`)
+  from Android parameter names to match iOS.
+
 ## [1.5.2] - 2026-09-05
 
 [1.5.2]: https://github.com/mikezamayias/famon/compare/famon_core-v1.5.1...famon_core-v1.5.2

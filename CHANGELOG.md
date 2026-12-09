@@ -22,6 +22,38 @@ output-format change, or runtime behavior change).
 
 <!-- Add entries under: ### Added / Changed / Deprecated / Removed / Fixed / Security -->
 
+## [1.6.0] - 2026-12-09
+
+[1.6.0]: https://github.com/mikezamayias/famon/compare/famon-v1.5.2...famon-v1.6.0
+
+### Added
+
+- Pipeline support for `famon monitor` and `famon filter`: when stdout is
+  piped or redirected, only event lines go to stdout while banners, hints,
+  and status messages go to stderr; keyboard shortcut setup is skipped
+  without a terminal, and closing the downstream pipe (e.g. `| head -N`)
+  exits cleanly with status 0.
+- `--[no-]replay` flag on `famon monitor` and `famon filter` (default on) to
+  skip older buffered Android logcat events with `--no-replay` without
+  clearing the device buffer.
+
+### Fixed
+
+- `famon monitor` and `famon filter` now print the log process stderr and
+  troubleshooting hints (including `ANDROID_SERIAL`) and exit with status 1
+  when the underlying log process stops unexpectedly instead of exiting 0
+  silently.
+- iOS Simulator monitoring no longer prints duplicate events for each
+  `Logging event` / `Event logged` pair, parameter values ending in `)` or
+  shaped like `Word(...)` are preserved, Android strips `(_x)` parameter
+  short codes, and iOS events store the real log timestamp (via `famon_core`
+  1.6.0).
+- Save-to-file fallback terminal prompt now reads the path once instead of
+  twice, and awaits the prompt inside `showSaveDialog` so errors reach the
+  catch handler.
+- Updated dependency constraints (`cli_completion`, `pub_updater`,
+  `very_good_analysis`) and CI release checks.
+
 ## [1.5.2] - 2026-09-05
 
 [1.5.2]: https://github.com/mikezamayias/famon/compare/famon-v1.5.1...famon-v1.5.2

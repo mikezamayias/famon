@@ -161,5 +161,71 @@ void main() {
       expect(events[1].eventName, equals('second_event'));
       expect(events[1].parameters['second'], equals('yes'));
     });
+    Future<List<AnalyticsEvent>> runLines(
+      LogParserInterface parser,
+      List<String> lines,
+    ) async {
+      final events = <AnalyticsEvent>[];
+      await MonitoringPipeline(
+        processor: LogEventProcessor(parser: parser),
+      ).run(
+        stdout: Stream<List<int>>.fromIterable(
+          lines.map((line) => '$line\n'.codeUnits),
+        ),
+        stderr: const Stream<List<int>>.empty(),
+        verbose: false,
+        onResult: (result) {
+          if (result is LogEventResult) events.add(result.event);
+          return true;
+        },
+      );
+      return events;
+    }
+
+    test('emits one event for an iOS Logging event + Event logged pair (#149)',
+        () async {
+      const prefix = '2026-12-05 21:55:41.208 Df Runner[4821:1a2b3] '
+          '[com.google.firebase:FirebaseAnalytics] 12.6.0 - ';
+      const loggingHeader = '[FirebaseAnalytics][I-ACS023051] Logging event: '
+          'origin, name, params: app, add_to_cart, {';
+      const confirmHeader = '[FirebaseAnalytics][I-ACS023072] Event logged. '
+          'Event name, event params: add_to_cart, {';
+      const confirmPrefix = '2026-12-05 21:55:41.210 Df Runner[4821:1a2b3] '
+          '[com.google.firebase:FirebaseAnalytics] 12.6.0 - ';
+      final events = await runLines(IosLogParserService(), [
+        '$prefix$loggingHeader',
+        '    currency = EUR;',
+        '    value = 650;',
+        '}',
+        '$confirmPrefix$confirmHeader',
+        '    currency = EUR;',
+        '    ga_debug (_dbg) = 1;',
+        '    ga_realtime (_r) = 1;',
+        '    value = 650;',
+        '}',
+      ]);
+
+      expect(events, hasLength(1));
+      expect(events.single.eventName, equals('add_to_cart'));
+      expect(events.single.parameters.containsKey('ga_debug'), isFalse);
+    });
+
+    test(
+        'emits one event for an Android Logging event + Event logged pair '
+        '(#149)', () async {
+      const loggingLine = '12-05 21:55:41.208  4821  4900 V FA-SVC  : Logging '
+          'event: origin=app,name=add_to_cart,params=Bundle[{currency=EUR, '
+          'value=650.0}]';
+      const eventLoggedLine = '12-05 21:55:41.210  4821  4900 I FA      : '
+          'Event logged: add_to_cart, params=Bundle[{currency=EUR, '
+          'ga_debug(_dbg)=1, value=650.0}]';
+      final events = await runLines(LogParserService(), [
+        loggingLine,
+        eventLoggedLine,
+      ]);
+
+      expect(events, hasLength(1));
+      expect(events.single.eventName, equals('add_to_cart'));
+    });
   });
 }

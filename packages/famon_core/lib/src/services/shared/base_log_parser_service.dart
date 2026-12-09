@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:famon_core/src/core/domain/entities/analytics_event.dart';
 import 'package:famon_core/src/services/interfaces/log_parser_interface.dart';
 import 'package:famon_core/src/shared/status_logger.dart';
@@ -9,6 +11,10 @@ import 'package:mason_logger/mason_logger.dart';
 /// list of line patterns, a key/value scan over the params block, and a
 /// depth-aware scan over the items array. Only the patterns, the token that
 /// opens an item, and the value cleaning differ, so those are the hooks.
+///
+/// A parser instance is stateful: it remembers events it emitted in the last
+/// [confirmationWindow] so an SDK confirmation line for the same event is not
+/// emitted a second time. Use one instance per log stream.
 abstract class BaseLogParserService implements LogParserInterface {
   /// Creates the base parser with an optional [logger] for parse failures.
   BaseLogParserService({this.logger});
@@ -62,6 +68,38 @@ abstract class BaseLogParserService implements LogParserInterface {
   /// Cleans and normalizes a single parameter value.
   String cleanValue(String value);
 
+  /// Whether [pattern] matches an SDK confirmation line such as
+  /// `Event logged`, which the SDK writes after the `Logging event` line for
+  /// the same event.
+  ///
+  /// A confirmation is dropped when an event with the same name was emitted
+  /// within [confirmationWindow] and has not been confirmed yet. A
+  /// confirmation with no such event is emitted, so SDKs that write only one
+  /// of the two lines still show every event.
+  bool isConfirmationPattern(RegExp pattern) => false;
+
+  /// How far apart, in log time, a confirmation may be from the event it
+  /// confirms.
+  static const Duration confirmationWindow = Duration(seconds: 2);
+
+  /// Upper bound on remembered events, so a stream that never confirms
+  /// cannot grow memory without limit.
+  static const int _maxUnconfirmedEvents = 256;
+
+  /// Emitted events still waiting for a confirmation, oldest first.
+  final ListQueue<AnalyticsEvent> _unconfirmedEvents = ListQueue();
+
+  /// Known typed wrappers around values, e.g. `String(...)` from Android
+  /// Bundle output. Any other `Word(...)` value is kept as logged.
+  static const List<String> _typedWrapperPrefixes = [
+    'String(',
+    'Long(',
+    'Double(',
+    'Boolean(',
+    'Integer(',
+    'Float(',
+  ];
+
   @override
   AnalyticsEvent? parse(String logLine) {
     if (logLine.isEmpty) return null;
@@ -74,11 +112,101 @@ abstract class BaseLogParserService implements LogParserInterface {
       final match = regex.firstMatch(logLine);
       if (match != null) {
         final event = createAnalyticsEvent(match, logLine);
-        if (event != null) return event;
+        if (event == null) continue;
+        return isConfirmationPattern(regex)
+            ? _acceptConfirmation(event)
+            : _rememberUnconfirmed(event);
       }
     }
 
     return parseUnmatched(logLine);
+  }
+
+  AnalyticsEvent _rememberUnconfirmed(AnalyticsEvent event) {
+    _dropExpired(event.timestamp);
+    if (_unconfirmedEvents.length >= _maxUnconfirmedEvents) {
+      _unconfirmedEvents.removeFirst();
+    }
+    _unconfirmedEvents.addLast(event);
+    return event;
+  }
+
+  /// Returns `null` when [confirmation] confirms a recently emitted event,
+  /// consuming that event so a later confirmation is emitted on its own.
+  AnalyticsEvent? _acceptConfirmation(AnalyticsEvent confirmation) {
+    _dropExpired(confirmation.timestamp);
+    for (final pending in _unconfirmedEvents) {
+      if (pending.eventName == confirmation.eventName &&
+          confirmation.timestamp.difference(pending.timestamp).abs() <=
+              confirmationWindow) {
+        _unconfirmedEvents.remove(pending);
+        return null;
+      }
+    }
+    return confirmation;
+  }
+
+  void _dropExpired(DateTime now) {
+    while (_unconfirmedEvents.isNotEmpty &&
+        now.difference(_unconfirmedEvents.first.timestamp) >
+            confirmationWindow) {
+      _unconfirmedEvents.removeFirst();
+    }
+  }
+
+  /// Removes one known typed wrapper such as `String(...)`, then one pair of
+  /// quotes or brackets, but only when that pair encloses the whole value.
+  ///
+  /// `Paper filters (100)` and `Size(XL)` are returned unchanged, and
+  /// `String(Paper filters (100))` becomes `Paper filters (100)`.
+  String stripValueWrappers(String value) {
+    var v = value.trim();
+
+    for (final prefix in _typedWrapperPrefixes) {
+      if (v.startsWith(prefix) && _closesAtEnd(v, prefix.length - 1)) {
+        v = v.substring(prefix.length, v.length - 1).trim();
+        break;
+      }
+    }
+
+    if (v.length >= 2) {
+      final first = v.codeUnitAt(0);
+      final isQuotePair = (first == _doubleQuote || first == _singleQuote) &&
+          v.codeUnitAt(v.length - 1) == first;
+      if (isQuotePair || _closesAtEnd(v, 0)) {
+        v = v.substring(1, v.length - 1).trim();
+      }
+    }
+
+    return v;
+  }
+
+  static const int _doubleQuote = 0x22;
+  static const int _singleQuote = 0x27;
+
+  /// Whether the bracket at [openIndex] is closed by the last character of
+  /// [text], counting nested brackets of the same kind.
+  static bool _closesAtEnd(String text, int openIndex) {
+    final open = text.codeUnitAt(openIndex);
+    final close = switch (open) {
+      0x28 => 0x29, // ( )
+      0x5B => 0x5D, // [ ]
+      0x7B => 0x7D, // { }
+      _ => -1,
+    };
+    if (close == -1) return false;
+
+    var depth = 0;
+    for (var i = openIndex; i < text.length; i++) {
+      final codeUnit = text.codeUnitAt(i);
+      if (codeUnit == open) {
+        depth++;
+      } else if (codeUnit == close) {
+        depth--;
+        if (depth == 0) return i == text.length - 1;
+      }
+    }
+    return false;
   }
 
   /// Fast check that skips lines which cannot match any pattern.

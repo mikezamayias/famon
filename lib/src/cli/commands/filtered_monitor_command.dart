@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:args/command_runner.dart';
+import 'package:famon/src/platform/terminal.dart';
 import 'package:famon_core/famon_core.dart';
 import 'package:injectable/injectable.dart';
 import 'package:mason_logger/mason_logger.dart';
@@ -107,6 +108,12 @@ class FilteredMonitorCommand extends Command<int> {
       )
       ..addFlag('no-color', negatable: false, help: 'Disables colorful output.')
       ..addFlag(
+        'replay',
+        defaultsTo: true,
+        help: 'Replay existing buffered log lines on Android before '
+            'streaming new events. Use --no-replay to only show new events.',
+      )
+      ..addFlag(
         'raw',
         abbr: 'r',
         negatable: false,
@@ -161,6 +168,7 @@ class FilteredMonitorCommand extends Command<int> {
     final statsOnly = argResults?['stats-only'] as bool? ?? false;
     final noColor = argResults?['no-color'] as bool? ?? false;
     final rawOutput = argResults?['raw'] as bool? ?? false;
+    final replay = argResults?['replay'] as bool? ?? true;
     final showOnlyParamNames =
         ((argResults?['show-only-params'] as List<String>?) ?? <String>[])
             .toSet();
@@ -177,11 +185,11 @@ class FilteredMonitorCommand extends Command<int> {
     final customParamMap = _parseCustomParameters(customParams);
 
     _logger
-      ..info('🔍 ${lightCyan.wrap('Firebase Analytics Monitor')}')
-      ..info('📊 Using database-based filtering...');
+      ..status('🔍 ${lightCyan.wrap('Firebase Analytics Monitor')}')
+      ..status('📊 Using database-based filtering...');
 
     if (showOnlyParamNames.isNotEmpty) {
-      _logger.info(
+      _logger.status(
         '🔎 Showing only params: ${showOnlyParamNames.join(', ')}',
       );
     }
@@ -197,24 +205,29 @@ class FilteredMonitorCommand extends Command<int> {
       );
     }
 
-    _logger.info('📱 Connecting to adb logcat...');
+    _logger.status('📱 Connecting to adb logcat...');
 
     try {
-      // Start adb logcat process
+      // Start adb logcat process. Without replay, logcat starts at the
+      // device's current time instead of printing its buffered lines.
       final process = await _processManager.start([
         'adb',
         'logcat',
         '-v',
         'time',
+        if (!replay) ...['-T', await androidLogcatStartTime(_processManager)],
         '-s',
         'FA-SVC',
       ]);
+      // Reads adb's stderr and tells a stop asked for here from adb
+      // ending on its own with an error.
+      final logProcess = LogProcessTracker(process);
 
       // Setup signal handlers for graceful shutdown
       StreamSubscription<ProcessSignal>? sigintSub;
       StreamSubscription<ProcessSignal>? sigtermSub;
       void cleanup() {
-        process.kill();
+        logProcess.stop();
       }
 
       sigintSub = ProcessSignal.sigint.watch().listen((_) {
@@ -228,6 +241,12 @@ class FilteredMonitorCommand extends Command<int> {
         unawaited(sigtermSub?.cancel());
       });
 
+      // When the reader of a stdout or stderr pipe goes away
+      // (`famon filter 2>&1 | head`), stop the log process so the pipeline
+      // ends and the command exits 0. This also fires when the pipe closed
+      // during startup.
+      unawaited(outputReaderGone().then((_) => cleanup()));
+
       // Wire the shared monitoring pipeline: it owns stderr draining,
       // UTF-8 decoding, malformed-byte tracking, and parse + filter
       // via `LogEventProcessor`. The callback below performs the
@@ -239,9 +258,11 @@ class FilteredMonitorCommand extends Command<int> {
       );
 
       var eventCount = 0;
+      var limitReached = false;
       await pipeline.run(
         stdout: process.stdout,
-        stderr: process.stderr,
+        // `logProcess` reads stderr.
+        stderr: const Stream<List<int>>.empty(),
         verbose: false,
         onResult: (result) async {
           if (result is! LogEventResult) {
@@ -284,12 +305,18 @@ class FilteredMonitorCommand extends Command<int> {
 
           // Apply limit.
           if (limit != null && eventCount >= limit) {
-            _logger.info('\n\uD83D\uDCCA Reached limit of $limit events');
+            _logger.status('\n\uD83D\uDCCA Reached limit of $limit events');
+            limitReached = true;
             return false;
           }
           return true;
         },
       );
+
+      // A signal or a closed output pipe stop adb on purpose, and so does
+      // a reached `--limit`. Otherwise adb ended by itself and may have
+      // failed.
+      final failure = limitReached ? null : await logProcess.unexpectedExit();
 
       // Kill the adb process now that the pipeline has finished, so
       // it does not keep running after a `--limit` early-exit (the
@@ -298,14 +325,19 @@ class FilteredMonitorCommand extends Command<int> {
       cleanup();
       unawaited(sigintSub.cancel());
       unawaited(sigtermSub.cancel());
+
+      if (failure != null) {
+        _reportUnexpectedExit(failure);
+        return 1;
+      }
     } on Object catch (e) {
       if (e.toString().contains('adb')) {
         _logger
           ..err('❌ Failed to start adb. Make sure:')
-          ..info('   1. Android SDK platform-tools are installed')
-          ..info('   2. adb is in your PATH')
-          ..info('   3. An Android device/emulator is connected')
-          ..info('   4. USB debugging is enabled');
+          ..status('   1. Android SDK platform-tools are installed')
+          ..status('   2. adb is in your PATH')
+          ..status('   3. An Android device/emulator is connected')
+          ..status('   4. USB debugging is enabled');
         return 1;
       }
 
@@ -314,6 +346,22 @@ class FilteredMonitorCommand extends Command<int> {
     }
 
     return 0;
+  }
+
+  /// Prints why adb ended and how to fix it, all on stderr so a piped
+  /// stdout keeps only event lines.
+  void _reportUnexpectedExit(LogProcessExit failure) {
+    _logger.err(
+      '❌ adb logcat stopped unexpectedly (exit code ${failure.exitCode})',
+    );
+    for (final line in failure.errorOutput) {
+      _logger.statusErr('   $line');
+    }
+    _logger
+      ..statusErr('Troubleshooting steps:')
+      ..statusErr('  1. Confirm a device is connected: adb devices')
+      ..statusErr('  2. With more than one device attached, choose one:')
+      ..statusErr('     export ANDROID_SERIAL=<serial from adb devices>');
   }
 
   Future<int> _showStatsOnly({
@@ -407,7 +455,7 @@ class FilteredMonitorCommand extends Command<int> {
 
       return false;
     } on Object catch (e) {
-      _logger.detail('Failed to get frequency data: $e');
+      _logger.statusDetail('Failed to get frequency data: $e');
       return false;
     }
   }

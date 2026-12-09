@@ -16,6 +16,7 @@ on:
       - ".pubignore"
       - "tool/update_version.dart"
       - "tool/release.sh"
+      - "tool/famon_core_constraint.dart"
       - ".github/workflows/publish.yaml"
       - ".github/workflows/pr_publish_check.yaml"
 
@@ -58,7 +59,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dart-lang/setup-dart@65eb853c7ba17dde3be364c3d2858773e7144260  # v1.7.2
+      - uses: dart-lang/setup-dart@6afc89df92d6eb3834022f73cd65adc8cdfcb92d  # v1.8.1
         with:
           sdk: "3.11.0"
       - name: Prepare package copy
@@ -75,7 +76,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dart-lang/setup-dart@65eb853c7ba17dde3be364c3d2858773e7144260  # v1.7.2
+      - uses: dart-lang/setup-dart@6afc89df92d6eb3834022f73cd65adc8cdfcb92d  # v1.8.1
         with:
           sdk: "3.11.0"
       - name: Install dependencies
@@ -83,12 +84,66 @@ jobs:
       - name: Dry-run publish
         run: dart pub publish --dry-run
 
+  verify-core-constraint:
+    name: Analyze famon against the lowest admitted famon_core
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dart-lang/setup-dart@6afc89df92d6eb3834022f73cd65adc8cdfcb92d  # v1.8.1
+        with:
+          sdk: "3.11.0"
+      # Every other check resolves famon_core through the local path override,
+      # so none of them notices when the CLI uses a famon_core API that the
+      # declared constraint does not guarantee.
+      - name: Find the lowest famon_core the constraint admits
+        id: lower
+        run: |
+          set -euo pipefail
+          LOWER="$(dart tool/famon_core_constraint.dart lower-bound)"
+          STATUS="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            "https://pub.dev/api/packages/famon_core/versions/$LOWER")"
+          case "$STATUS" in
+            200) PUBLISHED=true ;;
+            404) PUBLISHED=false ;;
+            *)
+              echo "::error::pub.dev answered HTTP $STATUS for famon_core $LOWER."
+              exit 1
+              ;;
+          esac
+          echo "version=$LOWER" >> "$GITHUB_OUTPUT"
+          echo "published=$PUBLISHED" >> "$GITHUB_OUTPUT"
+          if [ "$PUBLISHED" = false ]; then
+            echo "::notice::famon_core $LOWER is not on pub.dev yet, so the CLI cannot be checked against it. publish.yaml waits for a matching famon_core before it publishes famon."
+          fi
+      - name: Analyze the CLI against famon_core ${{ steps.lower.outputs.version }}
+        if: steps.lower.outputs.published == 'true'
+        env:
+          LOWER: ${{ steps.lower.outputs.version }}
+          WORK: ${{ runner.temp }}/famon_lower_bound
+        run: |
+          set -euo pipefail
+          mkdir -p "$WORK"
+          cp -R bin lib pubspec.yaml analysis_options.yaml "$WORK"
+          cd "$WORK"
+          # Drop the dependency_overrides block, up to the next top-level key.
+          awk '/^dependency_overrides:/ { skip = 1; next }
+               skip && /^[^[:space:]#]/ { skip = 0 }
+               !skip' pubspec.yaml > pubspec.tmp
+          mv pubspec.tmp pubspec.yaml
+          if grep -q '^dependency_overrides:' pubspec.yaml; then
+            echo "::error::dependency_overrides is still in the copied pubspec.yaml."
+            exit 1
+          fi
+          dart pub add "famon_core:$LOWER"
+          dart pub deps --style=compact | grep '^- famon_core '
+          dart analyze
+
   example-smoke-run:
     name: Run famon_core example
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dart-lang/setup-dart@65eb853c7ba17dde3be364c3d2858773e7144260  # v1.7.2
+      - uses: dart-lang/setup-dart@6afc89df92d6eb3834022f73cd65adc8cdfcb92d  # v1.8.1
         with:
           sdk: "3.11.0"
       - name: Install dependencies

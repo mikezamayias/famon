@@ -19,6 +19,7 @@ import 'package:famon/src/keyboard/keyboard_input_service.dart';
 import 'package:famon/src/keyboard/shortcut_manager.dart';
 import 'package:famon/src/platform/clipboard_service.dart';
 import 'package:famon/src/platform/file_dialog_service.dart';
+import 'package:famon/src/platform/terminal.dart';
 import 'package:famon_core/famon_core.dart';
 import 'package:injectable/injectable.dart';
 import 'package:mason_logger/mason_logger.dart';
@@ -81,6 +82,12 @@ class MonitorCommand extends Command<int> {
         valueHelp: 'PACKAGE',
         help: 'Enable Analytics debug for PACKAGE and raise log levels '
             'before monitoring.',
+      )
+      ..addFlag(
+        'replay',
+        defaultsTo: true,
+        help: 'Replay existing buffered log lines on Android before '
+            'streaming new events. Use --no-replay to only show new events.',
       )
       ..addFlag(
         'raise-log-levels',
@@ -160,6 +167,7 @@ class MonitorCommand extends Command<int> {
     final enableDebugFor = argResults?['enable-debug'] as String?;
     final raiseLogLevels = argResults?['raise-log-levels'] as bool? ?? false;
     final noShortcuts = argResults?['no-shortcuts'] as bool? ?? false;
+    final replay = argResults?['replay'] as bool? ?? true;
     final globalParamNames =
         ((argResults?['global-params'] as List<String>?) ?? <String>[]).toSet();
     final showOnlyParamNames =
@@ -212,15 +220,15 @@ class MonitorCommand extends Command<int> {
           '❌ Required tools not available for '
           '${_logSource.platformDisplayName}',
         )
-        ..info(_logSource.getToolsInstallationInstructions());
+        ..status(_logSource.getToolsInstallationInstructions());
       return 1;
     }
 
     _logger
-      ..info('🔥 ${lightCyan.wrap('Firebase Analytics Monitor Started')}')
-      ..info('📱 Connecting to ${_logSource.platformDisplayName}...')
-      ..detail('Platform: ${_logSource.platform.displayName}')
-      ..detail('Verbose mode: ${verbose ? 'ON' : 'OFF'}');
+      ..status('🔥 ${lightCyan.wrap('Firebase Analytics Monitor Started')}')
+      ..status('📱 Connecting to ${_logSource.platformDisplayName}...')
+      ..statusDetail('Platform: ${_logSource.platform.displayName}')
+      ..statusDetail('Verbose mode: ${verbose ? 'ON' : 'OFF'}');
 
     // Optionally enable analytics debug and raise log levels
     if (enableDebugFor != null && enableDebugFor.isNotEmpty) {
@@ -231,34 +239,42 @@ class MonitorCommand extends Command<int> {
     }
 
     if (hideEvents.isNotEmpty) {
-      _logger.info('🙈 Hiding events: ${hideEvents.join(', ')}');
+      _logger.status('🙈 Hiding events: ${hideEvents.join(', ')}');
     }
 
     if (showOnlyEvents.isNotEmpty) {
-      _logger.info('👀 Showing only: ${showOnlyEvents.join(', ')}');
+      _logger.status('👀 Showing only: ${showOnlyEvents.join(', ')}');
     }
 
     if (globalParamNames.isNotEmpty) {
-      _logger.info('🌐 Global parameters: ${globalParamNames.join(', ')}');
+      _logger.status('🌐 Global parameters: ${globalParamNames.join(', ')}');
     }
 
     if (showOnlyParamNames.isNotEmpty) {
-      _logger.info('🔎 Showing only params: ${showOnlyParamNames.join(', ')}');
+      _logger.status(
+        '🔎 Showing only params: ${showOnlyParamNames.join(', ')}',
+      );
     }
 
     // Initialize keyboard shortcuts if enabled
-    final shortcutsEnabled = !noShortcuts && stdin.hasTerminal;
+    final shortcutsEnabled = !noShortcuts && stdinIsInteractive();
     if (shortcutsEnabled) {
       await _initializeKeyboardShortcuts();
-      _logger.info('Press ? for help, Q to quit');
+      _logger.status('Press ? for help, Q to quit');
     } else {
-      _logger.info('Press Ctrl+C to stop monitoring');
+      _logger.status('Press Ctrl+C to stop monitoring');
     }
-    _logger.info('');
+    _logger.status('');
 
     try {
       // Start log stream using platform-specific log source
-      final process = await _logSource.startLogStream(verbose: verbose);
+      final process = await _logSource.startLogStream(
+        verbose: verbose,
+        replay: replay,
+      );
+      // Reads the process's stderr and tells a stop asked for here from
+      // the process ending on its own with an error.
+      final logProcess = LogProcessTracker(process);
 
       // If nothing shows up for a while, guide the user with
       // platform-specific tips
@@ -267,9 +283,9 @@ class MonitorCommand extends Command<int> {
         if (!sawRelevantLine) {
           _logger
             ..warn('No Firebase Analytics logs detected yet...')
-            ..info('Troubleshooting steps:');
+            ..status('Troubleshooting steps:');
           for (final tip in _logSource.getTroubleshootingTips()) {
-            _logger.info('  $tip');
+            _logger.status('  $tip');
           }
         }
       });
@@ -302,9 +318,9 @@ class MonitorCommand extends Command<int> {
         suggestionsTimer?.cancel();
         unawaited(keyboardSub?.cancel());
         _keyboardInput?.dispose();
-        process.kill();
-        if (triggerQuit) {
-          _quitCompleter?.complete();
+        logProcess.stop();
+        if (triggerQuit && !(_quitCompleter?.isCompleted ?? true)) {
+          _quitCompleter!.complete();
         }
       }
 
@@ -339,6 +355,12 @@ class MonitorCommand extends Command<int> {
       // Initialize quit completer for immediate exit
       _quitCompleter = Completer<void>();
 
+      // When the reader of a stdout or stderr pipe goes away
+      // (`famon monitor 2>&1 | head`), stop through the same cleanup a
+      // SIGINT uses, then exit 0. This also fires when the pipe closed
+      // during startup.
+      unawaited(outputReaderGone().then((_) => cleanup(triggerQuit: true)));
+
       // Wire the shared monitoring pipeline: it owns UTF-8 decoding,
       // malformed-byte tracking, verbose-line emission, and parse +
       // filter via `LogEventProcessor`. The callback below performs the
@@ -348,10 +370,14 @@ class MonitorCommand extends Command<int> {
         onWarning: _logger.warn,
       );
 
+      // Set when the log stream ends by itself rather than through a
+      // stop asked for here.
+      var streamEnded = false;
       final pipelineFuture = pipeline
           .run(
         stdout: process.stdout,
-        stderr: process.stderr,
+        // `logProcess` reads stderr.
+        stderr: const Stream<List<int>>.empty(),
         verbose: verbose,
         onResult: (result) {
           switch (result) {
@@ -387,7 +413,9 @@ class MonitorCommand extends Command<int> {
           return true;
         },
       )
-          .catchError((Object e) {
+          .then((_) {
+        streamEnded = true;
+      }).catchError((Object e) {
         _logger.err('Error reading log stream: $e');
       }).whenComplete(() {
         // Stream closed (process exited or pipeline saw an error).
@@ -401,61 +429,86 @@ class MonitorCommand extends Command<int> {
       // Wait for quit signal or stream completion
       await _quitCompleter!.future;
 
+      // Q, a signal or a closed output pipe stop the session on purpose.
+      // A stream that ended by itself may mean the log process failed.
+      final failure = streamEnded ? await logProcess.unexpectedExit() : null;
+
       // Tear down: kill the child process so the pipeline exits its
       // await loop, then cancel signal subscriptions.
       cleanup();
       await pipelineFuture;
       unawaited(sigintSub.cancel());
       unawaited(sigtermSub.cancel());
+
+      if (failure != null) {
+        _reportUnexpectedExit(failure);
+        return 1;
+      }
     } on ProcessException catch (e, stackTrace) {
       // Handle adb process failures with specific guidance
       _logger
         ..err('❌ Failed to start adb. Make sure:')
-        ..info('   1. Android SDK platform-tools are installed')
-        ..info('   2. adb is in your PATH')
-        ..info('   3. An Android device/emulator is connected')
-        ..info('   4. USB debugging is enabled')
-        ..detail('Process error: ${e.message}')
-        ..detail('Stack trace: $stackTrace');
+        ..status('   1. Android SDK platform-tools are installed')
+        ..status('   2. adb is in your PATH')
+        ..status('   3. An Android device/emulator is connected')
+        ..status('   4. USB debugging is enabled')
+        ..statusDetail('Process error: ${e.message}')
+        ..statusDetail('Stack trace: $stackTrace');
       return 1;
     } on IOException catch (e, stackTrace) {
       // Handle I/O errors (connection issues, pipe broken, etc.)
       _logger
         ..err('❌ I/O error while communicating with adb: $e')
-        ..detail('Stack trace: $stackTrace');
+        ..statusDetail('Stack trace: $stackTrace');
       return 1;
     } on FormatException catch (e, stackTrace) {
       // Handle malformed data from logcat
       _logger
         ..err('❌ Failed to parse logcat output: $e')
-        ..detail('Stack trace: $stackTrace');
+        ..statusDetail('Stack trace: $stackTrace');
       return 1;
     } on Exception catch (e, stackTrace) {
       // Handle other known exceptions
       _logger
         ..err('❌ Unexpected error: $e')
-        ..detail('Stack trace: $stackTrace');
+        ..statusDetail('Stack trace: $stackTrace');
       return 1;
     }
 
     return 0;
   }
 
+  /// Prints why the log process ended and how to fix it, all on stderr so
+  /// a piped stdout keeps only event lines.
+  void _reportUnexpectedExit(LogProcessExit failure) {
+    _logger.err(
+      '❌ ${_logSource.platformDisplayName} log stream stopped unexpectedly '
+      '(exit code ${failure.exitCode})',
+    );
+    for (final line in failure.errorOutput) {
+      _logger.statusErr('   $line');
+    }
+    _logger.statusErr('Troubleshooting steps:');
+    for (final tip in _logSource.getTroubleshootingTips()) {
+      _logger.statusErr('  $tip');
+    }
+  }
+
   /// Display session statistics
   void _showSessionStats() {
     final stats = _eventCache.getSessionStats();
     _logger
-      ..info('\n📊 Session Stats:')
-      ..info('   Unique Events: ${stats.totalUniqueEvents}')
-      ..info('   Total Events: ${stats.totalEventOccurrences}');
+      ..status('\n📊 Session Stats:')
+      ..status('   Unique Events: ${stats.totalUniqueEvents}')
+      ..status('   Total Events: ${stats.totalEventOccurrences}');
     final mostFrequent = stats.mostFrequentEvent;
     if (mostFrequent != null) {
-      _logger.info(
+      _logger.status(
         '   Most Frequent: $mostFrequent '
         '(${_eventCache.getEventCount(mostFrequent)})',
       );
     }
-    _logger.info('');
+    _logger.status('');
   }
 
   /// Display smart suggestions based on session data
@@ -465,18 +518,18 @@ class MonitorCommand extends Command<int> {
 
     if (topEvents.isNotEmpty) {
       _logger
-        ..info('\n💡 Smart Suggestions:')
-        ..info('   Most frequent events: ${topEvents.join(', ')}');
+        ..status('\n💡 Smart Suggestions:')
+        ..status('   Most frequent events: ${topEvents.join(', ')}');
 
       if (suggestedToHide.isNotEmpty) {
         _logger
-          ..info('   Consider hiding: ${suggestedToHide.join(', ')}')
-          ..info(
+          ..status('   Consider hiding: ${suggestedToHide.join(', ')}')
+          ..status(
             '   Use: famon monitor --hide ${suggestedToHide.join(' --hide ')}',
           );
       }
 
-      _logger.info('');
+      _logger.status('');
     }
   }
 

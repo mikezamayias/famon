@@ -1,7 +1,9 @@
 import 'dart:io';
 
 import 'package:famon_core/src/models/platform_type.dart';
+import 'package:famon_core/src/services/android_logcat_start_time.dart';
 import 'package:famon_core/src/services/interfaces/log_source_interface.dart';
+import 'package:famon_core/src/shared/status_logger.dart';
 import 'package:injectable/injectable.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:process/process.dart';
@@ -54,19 +56,19 @@ class LogSourceFactory {
   Future<PlatformType> _autoDetect() async {
     // Check for Android devices
     if (await _hasAndroidDevices()) {
-      _logger.detail('Auto-detected: Android device connected');
+      _logger.statusDetail('Auto-detected: Android device connected');
       return PlatformType.android;
     }
 
     // Check for booted iOS Simulator
     if (await _hasBootedSimulator()) {
-      _logger.detail('Auto-detected: iOS Simulator running');
+      _logger.statusDetail('Auto-detected: iOS Simulator running');
       return PlatformType.iosSimulator;
     }
 
     // Check for connected iOS device
     if (await _hasIosDevice()) {
-      _logger.detail('Auto-detected: iOS device connected');
+      _logger.statusDetail('Auto-detected: iOS device connected');
       return PlatformType.iosDevice;
     }
 
@@ -89,7 +91,8 @@ class LogSourceFactory {
                 (line.contains('device') || line.contains('emulator')),
           );
     } on ProcessException catch (e) {
-      _logger.detail('adb probe failed (no Android device available): $e');
+      _logger
+          .statusDetail('adb probe failed (no Android device available): $e');
       return false;
     }
   }
@@ -107,7 +110,7 @@ class LogSourceFactory {
       final output = result.stdout as String;
       return output.contains('(Booted)');
     } on ProcessException catch (e) {
-      _logger.detail('xcrun simctl probe failed (no iOS Simulator): $e');
+      _logger.statusDetail('xcrun simctl probe failed (no iOS Simulator): $e');
       return false;
     }
   }
@@ -120,7 +123,8 @@ class LogSourceFactory {
       final output = result.stdout as String;
       return output.trim().isNotEmpty;
     } on ProcessException catch (e) {
-      _logger.detail('idevice_id probe failed (no physical iOS device): $e');
+      _logger
+          .statusDetail('idevice_id probe failed (no physical iOS device): $e');
       return false;
     }
   }
@@ -157,8 +161,14 @@ class _AndroidLogSource implements LogSourceInterface {
   String get platformDisplayName => 'Android';
 
   @override
-  Future<Process> startLogStream({bool verbose = false}) async {
+  Future<Process> startLogStream({
+    bool verbose = false,
+    bool replay = true,
+  }) async {
     final args = <String>['adb', 'logcat', '-v', 'time'];
+    if (!replay) {
+      args.addAll(['-T', await androidLogcatStartTime(_processManager)]);
+    }
     if (!verbose) {
       args.addAll([
         '-s',
@@ -195,7 +205,8 @@ class _AndroidLogSource implements LogSourceInterface {
     }
 
     try {
-      _logger.detail('Enabling Analytics debug for $bundleIdOrPackage...');
+      _logger
+          .statusDetail('Enabling Analytics debug for $bundleIdOrPackage...');
       final proc = await _processManager.start([
         'adb',
         'shell',
@@ -226,7 +237,7 @@ class _AndroidLogSource implements LogSourceInterface {
       }
     }
 
-    _logger.detail('Raising FA/Crashlytics log levels to VERBOSE...');
+    _logger.statusDetail('Raising FA/Crashlytics log levels to VERBOSE...');
     await setLevel('FA');
     await setLevel('FA-SVC');
     await setLevel('FirebaseCrashlytics');
@@ -242,6 +253,8 @@ class _AndroidLogSource implements LogSourceInterface {
         '   adb shell setprop log.tag.FA VERBOSE',
         '   adb shell setprop log.tag.FA-SVC VERBOSE',
         '4. Open your app and trigger events; then try again.',
+        '5. With more than one device attached, choose one:',
+        '   export ANDROID_SERIAL=<serial from adb devices>',
       ];
 
   @override
@@ -276,7 +289,10 @@ class _IosSimulatorLogSource implements LogSourceInterface {
   String get platformDisplayName => 'iOS Simulator';
 
   @override
-  Future<Process> startLogStream({bool verbose = false}) async {
+  Future<Process> startLogStream({
+    bool verbose = false,
+    bool replay = true,
+  }) async {
     // xcrun simctl spawn booted log stream
     //   --level debug
     //   --predicate 'subsystem contains "firebase" OR ...'
@@ -305,16 +321,16 @@ class _IosSimulatorLogSource implements LogSourceInterface {
   Future<void> enableAnalyticsDebug(String? bundleIdOrPackage) async {
     // iOS debug mode is enabled via Xcode scheme arguments
     _logger
-      ..info('iOS Analytics debug mode must be enabled in Xcode:')
-      ..info('  1. Edit scheme > Run > Arguments')
-      ..info('  2. Add: -FIRAnalyticsDebugEnabled')
-      ..info('  3. Rebuild and run your app');
+      ..status('iOS Analytics debug mode must be enabled in Xcode:')
+      ..status('  1. Edit scheme > Run > Arguments')
+      ..status('  2. Add: -FIRAnalyticsDebugEnabled')
+      ..status('  3. Rebuild and run your app');
   }
 
   @override
   Future<void> raiseLogLevels() async {
     // iOS doesn't have the same log level mechanism as Android
-    _logger.detail(
+    _logger.statusDetail(
       'iOS log levels are controlled by the log stream predicate.',
     );
   }
@@ -360,7 +376,10 @@ class _IosDeviceLogSource implements LogSourceInterface {
   String get platformDisplayName => 'iOS Device';
 
   @override
-  Future<Process> startLogStream({bool verbose = false}) async {
+  Future<Process> startLogStream({
+    bool verbose = false,
+    bool replay = true,
+  }) async {
     // idevicesyslog -m "FirebaseAnalytics"
     final args = <String>['idevicesyslog'];
     if (!verbose) {
@@ -373,15 +392,16 @@ class _IosDeviceLogSource implements LogSourceInterface {
   Future<void> enableAnalyticsDebug(String? bundleIdOrPackage) async {
     // Same as simulator - iOS debug mode is enabled via Xcode
     _logger
-      ..info('iOS Analytics debug mode must be enabled in Xcode:')
-      ..info('  1. Edit scheme > Run > Arguments')
-      ..info('  2. Add: -FIRAnalyticsDebugEnabled')
-      ..info('  3. Rebuild and install on your device');
+      ..status('iOS Analytics debug mode must be enabled in Xcode:')
+      ..status('  1. Edit scheme > Run > Arguments')
+      ..status('  2. Add: -FIRAnalyticsDebugEnabled')
+      ..status('  3. Rebuild and install on your device');
   }
 
   @override
   Future<void> raiseLogLevels() async {
-    _logger.detail('iOS Device log levels are controlled by idevicesyslog.');
+    _logger
+        .statusDetail('iOS Device log levels are controlled by idevicesyslog.');
   }
 
   @override

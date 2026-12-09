@@ -100,18 +100,10 @@ class IosLogParserService extends BaseLogParserService {
     ),
 
     // Pattern 3: Event logged confirmation format with params
-    // Example: [FirebaseAnalytics][I-ACS023072] Event logged. Event name,
-    // event params: purchase, { ... }
-    RegExp(
-      r'\[FirebaseAnalytics\]\[I-ACS\d+\]\s*Event logged\.\s*Event name,\s*event params:\s*(\w+)(?:\s*\([^)]*\))?,?\s*\{(.*)\}',
-      multiLine: true,
-      dotAll: true,
-    ),
+    _eventLoggedWithParamsPattern,
 
     // Pattern 3b: Event logged confirmation format without params block
-    RegExp(
-      r'\[FirebaseAnalytics\]\[I-ACS\d+\]\s*Event logged\.\s*Event name,\s*event params:\s*(\w+)(?:\s*\([^)]*\))?(?:,|$)',
-    ),
+    _eventLoggedNameOnlyPattern,
 
     // Pattern 4: FIRAnalytics format (alternative Firebase Analytics logging)
     // Example: FIRAnalytics: Logging event: purchase
@@ -130,6 +122,21 @@ class IosLogParserService extends BaseLogParserService {
     // Compact log output may omit some formatting
     RegExp(r'FirebaseAnalytics.*\bevent:\s*(\w+)', caseSensitive: false),
   ];
+
+  /// `Event logged.` confirmation with a params block.
+  ///
+  /// Example: [FirebaseAnalytics][I-ACS023072] Event logged. Event name,
+  /// event params: purchase, { ... }
+  static final RegExp _eventLoggedWithParamsPattern = RegExp(
+    r'\[FirebaseAnalytics\]\[I-ACS\d+\]\s*Event logged\.\s*Event name,\s*event params:\s*(\w+)(?:\s*\([^)]*\))?,?\s*\{(.*)\}',
+    multiLine: true,
+    dotAll: true,
+  );
+
+  /// `Event logged.` confirmation without a params block.
+  static final RegExp _eventLoggedNameOnlyPattern = RegExp(
+    r'\[FirebaseAnalytics\]\[I-ACS\d+\]\s*Event logged\.\s*Event name,\s*event params:\s*(\w+)(?:\s*\([^)]*\))?(?:,|$)',
+  );
 
   /// Pre-compiled regex patterns for iOS parameter parsing.
   ///
@@ -153,22 +160,16 @@ class IosLogParserService extends BaseLogParserService {
     caseSensitive: false,
   );
 
-  /// Pattern for cleaning iOS-specific value wrappers
-  static final RegExp _iosValueWrapperPattern = RegExp(r'^[A-Za-z]+\((.*)\)$');
-
   // Pre-compiled patterns for _extractTimestamp (avoids hot path compilation)
   static final RegExp _isoTimestampPattern = RegExp(
     r'(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+)',
   );
   static final RegExp _timeOnlyPattern = RegExp(r'(\d{2}:\d{2}:\d{2}\.\d+)');
 
-  // Pre-compiled patterns for cleanValue (avoids hot path compilation)
-  static final RegExp _surroundingDoubleQuotesPattern = RegExp(r'^"|"$');
-  static final RegExp _surroundingSingleQuotesPattern = RegExp(r"^'|'$");
-  static final RegExp _surroundingParenthesesPattern = RegExp(r'^\(|\)$');
-  static final RegExp _surroundingBracketsPattern = RegExp(r'^\[|\]$');
-  static final RegExp _surroundingBracesPattern = RegExp(r'^{|}$');
-  static final RegExp _trailingSemicolonPattern = RegExp(r';$');
+  @override
+  bool isConfirmationPattern(RegExp pattern) =>
+      identical(pattern, _eventLoggedWithParamsPattern) ||
+      identical(pattern, _eventLoggedNameOnlyPattern);
 
   /// Create AnalyticsEvent from regex match
   @override
@@ -228,19 +229,14 @@ class IosLogParserService extends BaseLogParserService {
       ItemArrayParser.extractIosItemsSubstring(paramsString, _itemsKeyPattern);
 
   /// Clean and normalize parameter values.
+  ///
+  /// Drops a trailing `;`, then removes a known typed wrapper and a matched
+  /// pair of quotes or brackets around the whole value
+  /// ([stripValueWrappers]).
   @override
   String cleanValue(String value) {
-    // Unwrap typed wrappers
-    final wrapperMatch = _iosValueWrapperPattern.firstMatch(value.trim());
-    final v = wrapperMatch != null ? (wrapperMatch.group(1) ?? value) : value;
-
-    return v
-        .replaceAll(_surroundingDoubleQuotesPattern, '') // Remove quotes
-        .replaceAll(_surroundingSingleQuotesPattern, '') // Remove single quotes
-        .replaceAll(_surroundingParenthesesPattern, '') // Remove parentheses
-        .replaceAll(_surroundingBracketsPattern, '') // Remove brackets
-        .replaceAll(_surroundingBracesPattern, '') // Remove braces
-        .replaceAll(_trailingSemicolonPattern, '') // Remove trailing semicolon
-        .trim();
+    var v = value.trim();
+    if (v.endsWith(';')) v = v.substring(0, v.length - 1);
+    return stripValueWrappers(v);
   }
 }

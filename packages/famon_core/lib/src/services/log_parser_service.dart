@@ -113,18 +113,10 @@ class LogParserService extends BaseLogParserService {
     ),
 
     // Pattern 7: FA "Event logged" format
-    // Matches both brief (I/FA:) and -v time (V FA  :) logcat formats.
-    // Example (brief):   I/FA: Event logged: purchase, params=Bundle[{...}]
-    // Example (-v time): V FA  : Event logged: purchase, params=Bundle[{...}]
-    RegExp(
-      r'(\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}).*\bFA\b.*Event logged: ([^,\s]+).*params[:=](Bundle\[.*\])',
-    ),
+    _faEventLoggedPattern,
 
     // Pattern 8: Alternative "Event logged" format (less common)
-    // Example: Event logged: add_to_cart params:Bundle[{...}]
-    RegExp(
-      r'(\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}).*Event logged: ([^\s]+).*params:(Bundle\[.*\])?',
-    ),
+    _altEventLoggedPattern,
 
     // Pattern 9: FA-SVC basic format with event_name: prefix
     // Example: FA-SVC event_name:custom_event
@@ -139,6 +131,22 @@ class LogParserService extends BaseLogParserService {
     ),
   ];
 
+  /// FA "Event logged" confirmation format.
+  ///
+  /// Matches both brief (I/FA:) and -v time (V FA  :) logcat formats.
+  /// Example (brief):   I/FA: Event logged: purchase, params=Bundle[{...}]
+  /// Example (-v time): V FA  : Event logged: purchase, params=Bundle[{...}]
+  static final RegExp _faEventLoggedPattern = RegExp(
+    r'(\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}).*\bFA\b.*Event logged: ([^,\s]+).*params[:=](Bundle\[.*\])',
+  );
+
+  /// Alternative "Event logged" confirmation format (less common).
+  ///
+  /// Example: Event logged: add_to_cart params:Bundle[{...}]
+  static final RegExp _altEventLoggedPattern = RegExp(
+    r'(\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}).*Event logged: ([^\s]+).*params:(Bundle\[.*\])?',
+  );
+
   /// Pattern for FA warnings about invalid default parameter types.
   ///
   /// Example: W/FA: Invalid default event parameter type. Name, value:
@@ -147,34 +155,34 @@ class LogParserService extends BaseLogParserService {
     r'^(\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}).*\b[VDIWE]/FA\b.*Invalid default event parameter type\.\s*Name, value:\s*([^,]+),\s*(.+)$',
   );
 
+  /// Parameter name with an optional GA4 debug short code, e.g.
+  /// `ga_event_origin(_o)`. Only the name is captured, matching iOS, which
+  /// logs the same parameter as `ga_event_origin (_o)`.
+  static const String _paramKey = r'(\w+)(?:\(_[A-Za-z]+\))?';
+
   /// Pre-compiled regex patterns for parameter parsing.
   ///
   /// These patterns handle various Firebase Analytics Bundle parameter formats.
   static final List<RegExp> _paramPatterns = [
     // Standard key=value format
-    RegExp(r'(\w+)=([^,\[\]{}]+)(?=[,\]}]|$)'),
-    // Typed parameters: String(value), Long(value), etc.
-    RegExp(r'(\w+)=String\(([^)]*)\)'),
-    RegExp(r'(\w+)=Long\(([^)]*)\)'),
-    RegExp(r'(\w+)=Double\(([^)]*)\)'),
-    RegExp(r'(\w+)=Boolean\(([^)]*)\)'),
-    RegExp(r'(\w+)=Integer\(([^)]*)\)'),
-    RegExp(r'(\w+)=Float\(([^)]*)\)'),
+    RegExp('$_paramKey' r'=([^,\[\]{}]+)(?=[,\]}]|$)'),
+    // Typed parameters: String(value), Long(value), etc. The wrapper is kept
+    // in the capture and removed by cleanValue, so a value that contains
+    // parentheses, e.g. String(Paper filters (100)), stays whole.
+    RegExp(
+      '$_paramKey'
+      r'=((?:String|Long|Double|Boolean|Integer|Float)\(.*?\))(?=[,\]}]|$)',
+    ),
     // Handle quoted strings
-    RegExp(r'(\w+)="([^"]*)"'),
-    RegExp(r"(\w+)='([^']*)'"),
+    RegExp('$_paramKey="([^"]*)"'),
+    RegExp("$_paramKey='([^']*)'"),
     // Handle parameters separated by commas with spaces
     RegExp(r'(\w+):\s*([^,\[\]{}]+)(?=[,\]}]|$)'),
     // Key-value pairs with colon separator
     RegExp(r'(\w+)\s*:\s*([^,\[\]{}]+)(?=[,\]}]|$)'),
     // Parameters without type wrapper but with equals
-    RegExp(r'(\w+)\s*=\s*([^,\[\]{}()]+)(?=[,\]}]|$)'),
+    RegExp('$_paramKey' r'\s*=\s*([^,\[\]{}()]+)(?=[,\]}]|$)'),
   ];
-
-  /// Pre-compiled regex pattern for typed value wrappers.
-  ///
-  /// Matches patterns like String(...), Long(...), Double(...), etc.
-  static final RegExp _typedWrapperPattern = RegExp(r'^[A-Za-z]+\((.*)\)$');
 
   /// Validates Firebase event names: letters/digits/underscores, starts with
   /// a letter, max 40 characters.
@@ -213,6 +221,11 @@ class LogParserService extends BaseLogParserService {
       items: parseItems(paramsString),
     );
   }
+
+  @override
+  bool isConfirmationPattern(RegExp pattern) =>
+      identical(pattern, _faEventLoggedPattern) ||
+      identical(pattern, _altEventLoggedPattern);
 
   /// Special handling for FA warnings about invalid default parameter types.
   @override
@@ -293,7 +306,9 @@ class LogParserService extends BaseLogParserService {
       }
 
       if (separatorIndex > 0 && separatorIndex < trimmedPart.length - 1) {
-        final key = trimmedPart.substring(0, separatorIndex).trim();
+        final key = _stripGa4DebugShortcode(
+          trimmedPart.substring(0, separatorIndex).trim(),
+        );
         final value = trimmedPart.substring(separatorIndex + 1).trim();
 
         if (key.isNotEmpty &&
@@ -313,31 +328,15 @@ class LogParserService extends BaseLogParserService {
       name.length <= _maxEventNameLength &&
       _validFirebaseNamePattern.hasMatch(name);
 
-  /// Clean and normalize a parameter value in a single pass.
+  /// Clean and normalize a parameter value.
   ///
-  /// Steps (all in one StringBuffer scan to avoid chained replaceAll):
-  /// 1. Unwrap typed wrappers e.g. `String(v)`, `Long(v)`.
-  /// 2. Strip leading/trailing delimiter characters (`"'()[]{}`) from the raw
-  ///    string.
-  /// 3. Iterate the remaining characters once: skip ASCII control characters
+  /// 1. Remove a known typed wrapper and a matched pair of quotes or
+  ///    brackets around the whole value ([stripValueWrappers]).
+  /// 2. Iterate the remaining characters once: skip ASCII control characters
   ///    and stop after [_maxParamValueLength] characters have been written.
   @override
   String cleanValue(String value) {
-    // Unwrap typed wrappers: String(...), Long(...), Double(...), Boolean(...)
-    final wrapperMatch = _typedWrapperPattern.firstMatch(value.trim());
-    final raw = wrapperMatch != null ? (wrapperMatch.group(1) ?? value) : value;
-
-    // Strip surrounding delimiter characters from both ends.
-    var start = 0;
-    var end = raw.length;
-    while (start < end && _isWrapperDelimiter(raw.codeUnitAt(start))) {
-      start++;
-    }
-    while (end > start && _isWrapperDelimiter(raw.codeUnitAt(end - 1))) {
-      end--;
-    }
-
-    final candidate = raw.substring(start, end).trim();
+    final candidate = stripValueWrappers(value);
 
     // Single pass: skip control characters, collect up to _maxParamValueLength.
     final out = StringBuffer();
@@ -352,16 +351,4 @@ class LogParserService extends BaseLogParserService {
 
     return out.toString();
   }
-
-  /// Returns true if [codeUnit] is a delimiter that should be stripped from
-  /// the start or end of a parameter value.
-  static bool _isWrapperDelimiter(int codeUnit) =>
-      codeUnit == 0x22 || // "
-      codeUnit == 0x27 || // '
-      codeUnit == 0x28 || // (
-      codeUnit == 0x29 || // )
-      codeUnit == 0x5B || // [
-      codeUnit == 0x5D || // ]
-      codeUnit == 0x7B || // {
-      codeUnit == 0x7D; // }
 }

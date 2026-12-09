@@ -104,6 +104,7 @@ famon monitor --suggestions --stats
 famon monitor --no-color
 famon monitor --verbose
 famon monitor --raw
+famon monitor --no-replay              # Android: skip lines logged before start
 ```
 
 ### Issue reporting
@@ -128,6 +129,7 @@ famon issue    # collects system info and opens a pre-filled bug report
 | `-V, --verbose` | Stream all Firebase/Crashlytics log lines |
 | `-D, --enable-debug PKG` | Enable Analytics debug for a package (Android only) |
 | `--raise-log-levels` | Raise log levels to VERBOSE before monitoring |
+| `--[no-]replay` | Replay buffered Android log lines before new events (default on). `--no-replay` shows only new events. Also on `famon filter` |
 
 ## Example output
 
@@ -160,6 +162,8 @@ Session Stats:
 **No devices found** — Enable USB debugging, try `adb kill-server && adb start-server`.
 
 **Permission denied** — Check USB debugging permissions or try a different cable/port.
+
+**`more than one device/emulator`** - famon prints the adb error and exits with status 1. Choose a device with `export ANDROID_SERIAL=<serial>`, using a serial from `adb devices`.
 
 ### iOS Simulator
 

@@ -237,7 +237,8 @@ void main() {
             if (!logcat.isClosed) logcat.add(utf8.encode('$eventLine\n'));
             await pumpEventQueue();
             await whileRunning();
-            return result;
+            final exitCode = await result;
+            return exitCode;
           },
           zoneSpecification: ZoneSpecification(
             createPeriodicTimer: (self, parent, zone, period, onTick) {

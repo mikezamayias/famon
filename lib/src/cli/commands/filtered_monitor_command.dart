@@ -195,7 +195,7 @@ class FilteredMonitorCommand extends Command<int> {
     }
 
     if (statsOnly) {
-      return _showStatsOnly(
+      final status = await _showStatsOnly(
         hideEvents: hideEvents,
         showOnlyEvents: showOnlyEvents,
         minFrequency: minFrequency,
@@ -203,6 +203,7 @@ class FilteredMonitorCommand extends Command<int> {
         fromDate: fromDate,
         toDate: toDate,
       );
+      return status;
     }
 
     _logger.status('📱 Connecting to adb logcat...');

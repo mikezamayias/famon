@@ -522,7 +522,8 @@ void main() {
             logcat.add(utf8.encode('event-line\n'));
             await pumpEventQueue();
             stdoutDone.completeError(brokenPipe);
-            return result;
+            final exitCode = await result;
+            return exitCode;
           },
           stdout: () => stdout,
         );
@@ -550,7 +551,8 @@ void main() {
               final result = runner.run(['filter', '--raw', ...args]);
               await pumpEventQueue();
               await whileRunning();
-              return result;
+              final exitCode = await result;
+              return exitCode;
             },
             stdout: () => stdout,
           );
@@ -645,7 +647,8 @@ void main() {
             final result = runner.run(['filter', '--raw']);
             await pumpEventQueue();
             stderrDone.completeError(brokenPipe);
-            return result;
+            final exitCode = await result;
+            return exitCode;
           },
           stdout: () => stdout,
           stderr: () => stderr,

@@ -8,6 +8,12 @@ import 'package:test/test.dart';
 import '../../helpers/stdio_fakes.dart';
 
 void main() {
+  test('only offers a SIGTERM stream on supported platforms', () {
+    expect(watchSigterm(isWindows: true), isNull);
+    expect(watchSigterm(isWindows: false), isNotNull);
+    expect(watchSigterm(), Platform.isWindows ? isNull : isNotNull);
+  });
+
   group('stdinIsInteractive', () {
     test('is false when stdin is not a terminal (pipe)', () {
       final stdin = MockStdin();

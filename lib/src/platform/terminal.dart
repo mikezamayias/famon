@@ -4,6 +4,10 @@ import 'dart:io';
 /// POSIX `EPIPE`, the same value on macOS and Linux.
 const _ePipe = 32;
 
+/// Windows reports an asynchronous error when a SIGTERM listener is attached.
+Stream<ProcessSignal>? watchSigterm({bool? isWindows}) =>
+    (isWindows ?? Platform.isWindows) ? null : ProcessSignal.sigterm.watch();
+
 /// Whether stdin is an interactive terminal that supports raw mode.
 ///
 /// `stdin.hasTerminal` alone is not enough: it is true for `/dev/null`,

@@ -230,16 +230,14 @@ class FilteredMonitorCommand extends Command<int> {
         logProcess.stop();
       }
 
-      sigintSub = ProcessSignal.sigint.watch().listen((_) {
+      void handleSignal(ProcessSignal _) {
         cleanup();
         unawaited(sigintSub?.cancel());
         unawaited(sigtermSub?.cancel());
-      });
-      sigtermSub = ProcessSignal.sigterm.watch().listen((_) {
-        cleanup();
-        unawaited(sigintSub?.cancel());
-        unawaited(sigtermSub?.cancel());
-      });
+      }
+
+      sigintSub = ProcessSignal.sigint.watch().listen(handleSignal);
+      sigtermSub = watchSigterm()?.listen(handleSignal);
 
       // When the reader of a stdout or stderr pipe goes away
       // (`famon filter 2>&1 | head`), stop the log process so the pipeline
@@ -324,7 +322,7 @@ class FilteredMonitorCommand extends Command<int> {
       // until killed).
       cleanup();
       unawaited(sigintSub.cancel());
-      unawaited(sigtermSub.cancel());
+      unawaited(sigtermSub?.cancel());
 
       if (failure != null) {
         _reportUnexpectedExit(failure);

@@ -324,7 +324,7 @@ class MonitorCommand extends Command<int> {
         }
       }
 
-      sigintSub = ProcessSignal.sigint.watch().listen((_) {
+      void handleSignal(ProcessSignal _) {
         try {
           cleanup(triggerQuit: true);
         } finally {
@@ -333,17 +333,10 @@ class MonitorCommand extends Command<int> {
           unawaited(sigtermSub?.cancel());
           exit(0);
         }
-      });
-      sigtermSub = ProcessSignal.sigterm.watch().listen((_) {
-        try {
-          cleanup(triggerQuit: true);
-        } finally {
-          // Always cancel subscriptions and exit, even if cleanup throws
-          unawaited(sigintSub?.cancel());
-          unawaited(sigtermSub?.cancel());
-          exit(0);
-        }
-      });
+      }
+
+      sigintSub = ProcessSignal.sigint.watch().listen(handleSignal);
+      sigtermSub = watchSigterm()?.listen(handleSignal);
 
       // Setup keyboard shortcuts listener
       if (shortcutsEnabled && _keyboardInput != null) {
@@ -438,7 +431,7 @@ class MonitorCommand extends Command<int> {
       cleanup();
       await pipelineFuture;
       unawaited(sigintSub.cancel());
-      unawaited(sigtermSub.cancel());
+      unawaited(sigtermSub?.cancel());
 
       if (failure != null) {
         _reportUnexpectedExit(failure);

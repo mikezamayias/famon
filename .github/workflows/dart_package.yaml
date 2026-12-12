@@ -51,7 +51,7 @@ jobs:
 
       - name: ✅ Bloc Lint
         run: |
-          dart pub global activate bloc_tools 0.1.0-dev.26
+          dart pub global activate bloc_tools 0.1.0-dev.24
           bloc lint .
 
       - name: 🧪 Run Tests

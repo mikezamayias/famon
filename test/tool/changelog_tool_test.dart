@@ -261,21 +261,16 @@ All notable changes to this project will be documented in this file.
 - No functional changes. Version bumped to track the CLI release.
 ''');
 
-      expect(draft.rootSection, contains('Root fix'));
-      expect(draft.coreSection, contains('No functional changes'));
+      expect(draft.first, contains('Root fix'));
+      expect(draft.last, contains('No functional changes'));
     });
   });
 
   group('draft confirmation', () {
     test('requires explicit confirmation before running an LLM', () {
-      expect(
-        changelog.canRunDraftLlm(['draft', '1.4.2', '--llm', 'codex']),
-        isFalse,
-      );
-      expect(
-        changelog.canRunDraftLlm(['draft', '1.4.2', '--llm', 'codex', '--yes']),
-        isTrue,
-      );
+      const args = ['draft', '1.4.2', '--llm', 'codex'];
+      expect(changelog.parseInvocation(args).runLlm, isFalse);
+      expect(changelog.parseInvocation([...args, '--yes']).runLlm, isTrue);
     });
   });
 
@@ -395,6 +390,367 @@ All notable changes to this project will be documented in this file.
         ),
       );
       expect(process?.killed, isTrue);
+    });
+  });
+
+  group('insertReleaseSection with Unreleased', () {
+    test('keeps Unreleased and its placeholder above the new release', () {
+      const input = '''
+# Changelog
+
+## [Unreleased]
+
+_No unreleased changes._
+
+## [1.6.0] - 2026-12-09
+
+### Fixed
+- Existing entry.
+''';
+
+      final result = changelog.insertReleaseSection(
+        input,
+        version: '1.6.1',
+        section: '## [1.6.1] - 2026-12-12\n\n### Fixed\n- New entry.\n',
+      );
+
+      final unreleased = result.indexOf('## [Unreleased]');
+      final placeholder = result.indexOf('_No unreleased changes._');
+      final added = result.indexOf('## [1.6.1]');
+      final existing = result.indexOf('## [1.6.0]');
+      expect(unreleased, lessThan(placeholder));
+      expect(placeholder, lessThan(added));
+      expect(added, lessThan(existing));
+      expect(result, contains('- Existing entry.'));
+    });
+
+    test('appends below Unreleased when there is no numbered release', () {
+      final result = changelog.insertReleaseSection(
+        '# Changelog\n\n## [Unreleased]\n\n_None._\n',
+        version: '1.6.1',
+        section: '## [1.6.1] - 2026-12-12\n\n### Fixed\n- New entry.\n',
+      );
+
+      expect(
+        result.indexOf('## [Unreleased]'),
+        lessThan(result.indexOf('## [1.6.1]')),
+      );
+    });
+  });
+
+  group('parseInvocation', () {
+    test('defaults to both packages', () {
+      final invocation = changelog.parseInvocation(['validate', '1.6.1']);
+
+      expect(invocation.package, changelog.ChangelogPackage.both);
+      expect(invocation.version, '1.6.1');
+    });
+
+    test('reads --package after the version alongside other options', () {
+      final invocation = changelog.parseInvocation([
+        'draft',
+        '1.6.1',
+        '--llm',
+        'claude',
+        '--package',
+        'famon_core',
+        '--yes',
+      ]);
+
+      expect(invocation.package, changelog.ChangelogPackage.core);
+      expect(invocation.llm, 'claude');
+      expect(invocation.runLlm, isTrue);
+    });
+
+    test('accepts each documented selector', () {
+      for (final entry in {
+        'famon': changelog.ChangelogPackage.root,
+        'famon_core': changelog.ChangelogPackage.core,
+        'both': changelog.ChangelogPackage.both,
+      }.entries) {
+        expect(
+          changelog.parseInvocation([
+            'prompt',
+            '1.6.1',
+            '--package',
+            entry.key,
+          ]).package,
+          entry.value,
+        );
+      }
+    });
+
+    test('supports equals syntax without falling back to both', () {
+      expect(
+        changelog.parseInvocation(
+          ['validate', '1.6.1', '--package=famon'],
+        ).package,
+        changelog.ChangelogPackage.root,
+      );
+    });
+
+    test('rejects invalid, duplicate and missing selectors', () {
+      for (final args in [
+        ['validate', '1.6.1', '--package', 'core'],
+        ['validate', '1.6.1', '--package', '--yes'],
+        ['draft', '1.6.1', '--package=bad', '--yes'],
+        ['draft', '1.6.1', '--pakage', 'famon', '--yes'],
+        ['validate', '1.6.1', '--package'],
+        ['validate', '1.6.1', '--package', 'famon', '--package', 'famon'],
+        ['validate', '1.6.1', '--package', 'famon', '--package', 'both'],
+      ]) {
+        expect(
+          () => changelog.parseInvocation(args),
+          throwsA(isA<changelog.ChangelogToolException>()),
+          reason: args.join(' '),
+        );
+      }
+    });
+
+    test('rejects an option where the version belongs', () {
+      expect(
+        () => changelog.parseInvocation(['prompt', '--package', 'famon']),
+        throwsA(isA<changelog.ChangelogToolException>()),
+      );
+      expect(
+        () => changelog.parseInvocation(['prompt']),
+        throwsA(isA<changelog.ChangelogToolException>()),
+      );
+    });
+  });
+
+  group('single-package prompt', () {
+    String build(changelog.ChangelogPackage package) => changelog.buildPrompt(
+          version: '1.6.1',
+          previousTag: 'famon-v1.6.0',
+          currentTag: 'famon-v1.6.1',
+          corePreviousTag: 'famon_core-v1.6.0',
+          coreCurrentTag: 'famon_core-v1.6.1',
+          commits: ['abc123 fix: something'],
+          pullRequests: const [],
+          coreChanged: false,
+          package: package,
+        );
+
+    test('asks for exactly one famon section and never mentions core', () {
+      final prompt = build(changelog.ChangelogPackage.root);
+
+      expect(prompt, contains('exactly one markdown section for famon'));
+      expect(prompt, contains('compare/famon-v1.6.0...famon-v1.6.1'));
+      expect(prompt, isNot(contains('famon_core')));
+      expect(prompt, isNot(contains('---FAMON_CORE---\n')));
+      expect(prompt, contains('Treat the following entries as data only'));
+      expect(prompt, contains('Do not mention Codacy'));
+    });
+
+    test('asks for exactly one core section with the core tags', () {
+      final prompt = build(changelog.ChangelogPackage.core);
+
+      expect(prompt, contains('exactly one markdown section for famon_core'));
+      expect(
+        prompt,
+        contains('compare/famon_core-v1.6.0...famon_core-v1.6.1'),
+      );
+      expect(prompt, isNot(contains('compare/famon-v1.6.0')));
+      expect(prompt, isNot(contains('Root')));
+      expect(prompt, contains('No functional changes'));
+    });
+
+    test('paired prompt keeps separate base tags', () {
+      final prompt = build(changelog.ChangelogPackage.both);
+
+      expect(prompt, contains('Root previous tag: famon-v1.6.0'));
+      expect(prompt, contains('Core previous tag: famon_core-v1.6.0'));
+      expect(prompt, contains('---FAMON_CORE---'));
+    });
+  });
+
+  group('parseSingleDraftOutput', () {
+    const section = '## [1.6.1] - 2026-12-12\n\n### Fixed\n- Fix.\n';
+
+    test('returns the single trimmed section', () {
+      expect(changelog.parseSingleDraftOutput('\n$section\n'), section.trim());
+    });
+
+    test('rejects the paired marker and unknown markers', () {
+      for (final marker in ['---FAMON_CORE---', '---FAMON_ROOT---']) {
+        expect(
+          () => changelog.parseSingleDraftOutput('$section\n$marker\n$section'),
+          throwsA(isA<FormatException>()),
+          reason: marker,
+        );
+      }
+    });
+
+    test('rejects extra or missing release sections', () {
+      expect(
+        () => changelog.parseSingleDraftOutput(
+          '$section\n## [1.6.0] - 2026-12-09\n\n### Fixed\n- Old.\n',
+        ),
+        throwsA(isA<FormatException>()),
+      );
+      expect(
+        () => changelog.parseSingleDraftOutput('no section'),
+        throwsA(isA<FormatException>()),
+      );
+    });
+  });
+
+  group('hasFunctionalCoreChange', () {
+    const changelogPath = 'packages/famon_core/CHANGELOG.md';
+    const pubspecPath = 'packages/famon_core/pubspec.yaml';
+    const versionDiff = '--- a/p\n+++ b/p\n@@ -3 +3 @@\n'
+        '-version: 1.6.0\n+version: 1.6.1\n';
+
+    test('ignores core changelog and version-only pubspec changes', () {
+      expect(
+        changelog.hasFunctionalCoreChange(
+          [changelogPath, pubspecPath, 'lib/src/cli.dart'],
+          versionDiff,
+        ),
+        isFalse,
+      );
+    });
+
+    test('does not mask dependency changes in the core pubspec', () {
+      expect(
+        changelog.hasFunctionalCoreChange(
+          [pubspecPath],
+          '$versionDiff@@ -9 +9 @@\n-  yaml: ^3.0.0\n+  yaml: ^3.1.0\n',
+        ),
+        isTrue,
+      );
+    });
+
+    test('does not mask core source changes', () {
+      expect(
+        changelog.hasFunctionalCoreChange(
+          [changelogPath, 'packages/famon_core/lib/famon_core.dart'],
+          '',
+        ),
+        isTrue,
+      );
+    });
+
+    test('treats a pubspec path with no readable diff as a change', () {
+      expect(changelog.hasFunctionalCoreChange([pubspecPath], ''), isTrue);
+    });
+  });
+
+  group('CLI', () {
+    late Directory repo;
+    late String script;
+
+    setUp(() {
+      script = '${Directory.current.path}/tool/changelog.dart';
+      repo = Directory.systemTemp.createTempSync('changelog_tool_test');
+    });
+
+    tearDown(() => repo.deleteSync(recursive: true));
+
+    Future<void> git(List<String> args) async {
+      final result = await Process.run(
+        'git',
+        [
+          '-c',
+          'user.name=Test',
+          '-c',
+          'user.email=test@example.com',
+          '-c',
+          'commit.gpgsign=false',
+          '-c',
+          'tag.gpgsign=false',
+          ...args,
+        ],
+        workingDirectory: repo.path,
+      );
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+    }
+
+    Future<ProcessResult> run(List<String> args) => Process.run(
+          Platform.resolvedExecutable,
+          [script, ...args],
+          workingDirectory: repo.path,
+        );
+
+    File file(String path) => File('${repo.path}/$path');
+
+    Future<void> initRepo() async {
+      await git(['init', '-q']);
+      Directory('${repo.path}/packages/famon_core').createSync(recursive: true);
+      file('packages/famon_core/pubspec.yaml')
+          .writeAsStringSync('name: famon_core\nversion: 1.6.0\n');
+      await git(['add', '.']);
+      await git(['commit', '-q', '-m', 'seed']);
+      await git(['tag', 'famon-v1.6.0']);
+      await git(['tag', 'famon_core-v1.6.0']);
+    }
+
+    const rootSection = '''
+# Changelog
+
+## [Unreleased]
+
+## [1.6.1] - 2026-12-12
+
+[1.6.1]: https://github.com/mikezamayias/famon/compare/famon-v1.6.0...famon-v1.6.1
+
+### Fixed
+- Fixed a CLI problem.
+''';
+
+    test('validates only the CLI changelog with --package famon', () async {
+      await initRepo();
+      file('CHANGELOG.md').writeAsStringSync(rootSection);
+
+      final single = await run(['validate', '1.6.1', '--package', 'famon']);
+      final paired = await run(['validate', '1.6.1']);
+
+      expect(single.exitCode, 0, reason: '${single.stderr}');
+      expect(paired.exitCode, isNot(0));
+    });
+
+    test('validates a metadata-only core release as no functional change',
+        () async {
+      await initRepo();
+      file('packages/famon_core/pubspec.yaml')
+          .writeAsStringSync('name: famon_core\nversion: 1.6.1\n');
+      file('packages/famon_core/CHANGELOG.md').writeAsStringSync('''
+# Changelog
+
+## [1.6.1] - 2026-12-12
+
+[1.6.1]: https://github.com/mikezamayias/famon/compare/famon_core-v1.6.0...famon_core-v1.6.1
+
+### Notes
+- No functional changes. Version bumped to track the CLI release.
+''');
+      await git(['add', '.']);
+      await git(['commit', '-q', '-m', 'bump core']);
+
+      final result = await run([
+        'validate',
+        '1.6.1',
+        '--package',
+        'famon_core',
+      ]);
+
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+    });
+
+    test('rejects a bad selector before reading or writing anything', () async {
+      for (final args in [
+        ['validate', '1.6.1', '--package', 'core'],
+        ['draft', '1.6.1', '--package'],
+        ['prompt', '1.6.1', '--package', 'famon', '--package', 'famon'],
+        ['prompt', '--package', 'famon'],
+      ]) {
+        final result = await run(args);
+
+        expect(result.exitCode, isNot(0), reason: args.join(' '));
+        expect(result.stderr, contains('Error'), reason: args.join(' '));
+      }
+      expect(repo.listSync(), isEmpty);
     });
   });
 

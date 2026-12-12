@@ -1,0 +1,68 @@
+name: Dart Package
+
+# Local replacement for VeryGoodOpenSource/very_good_workflows dart_package.yml,
+# which pulled in mutable action references. Only the behavior famon uses is kept.
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        type: string
+        default: "."
+      min_coverage:
+        type: number
+        required: true
+      delete_conflicting_outputs:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_directory }}
+    steps:
+      - name: 📚 Git Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 🎯 Setup Dart
+        uses: dart-lang/setup-dart@6afc89df92d6eb3834022f73cd65adc8cdfcb92d  # v1.8.1
+        with:
+          sdk: "3.11.0"
+
+      - name: 📦 Install Dependencies
+        run: |
+          dart pub global activate very_good_cli 1.1.1
+          dart pub get
+
+      - name: ⚙️ Run Setup
+        run: dart run build_runner build ${{ inputs.delete_conflicting_outputs && '--delete-conflicting-outputs' || '' }}
+
+      - name: ✨ Check Formatting
+        run: dart format --set-exit-if-changed .
+
+      - name: 🕵️ Analyze
+        run: dart analyze --fatal-infos --fatal-warnings lib test
+
+      - name: ✅ Bloc Lint
+        run: |
+          dart pub global activate bloc_tools 0.1.0-dev.26
+          bloc lint .
+
+      - name: 🧪 Run Tests
+        run: >-
+          very_good dart test
+          -j 4
+          --coverage
+          --platform vm
+          --min-coverage ${{ inputs.min_coverage }}
+          --report-on "lib"
+          --no-check-ignore
+          --show-uncovered
+          --optimization
+          --test-randomize-ordering-seed random

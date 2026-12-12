@@ -17,6 +17,7 @@ on:
       - "tool/update_version.dart"
       - "tool/release.sh"
       - "tool/famon_core_constraint.dart"
+      - "tool/verify_versions.dart"
       - ".github/workflows/publish.yaml"
       - ".github/workflows/pr_publish_check.yaml"
 
@@ -29,36 +30,22 @@ jobs:
     name: Verify version sources agree
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - name: Cross-check three version sources
-        run: |
-          set -euo pipefail
-
-          ROOT=$(grep "^version:" pubspec.yaml | sed 's/version: //' | tr -d ' ')
-          CORE=$(grep "^version:" packages/famon_core/pubspec.yaml | sed 's/version: //' | tr -d ' ')
-          DART=$(grep "packageVersion" lib/src/version.dart | sed "s/.*= '\([^']*\)'.*/\1/")
-
-          echo "pubspec.yaml:                $ROOT"
-          echo "famon_core/pubspec.yaml:     $CORE"
-          echo "lib/src/version.dart:        $DART"
-
-          if [ -z "$ROOT" ] || [ -z "$CORE" ] || [ -z "$DART" ]; then
-            echo "::error::One or more version sources is empty. Check source files for malformed YAML or missing constants."
-            exit 1
-          fi
-
-          if [ "$ROOT" != "$CORE" ] || [ "$ROOT" != "$DART" ]; then
-            echo "::error::Version sources disagree. Run 'dart run tool/update_version.dart $ROOT' to align."
-            exit 1
-          fi
-
-          echo "All version sources agree on $ROOT."
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@6afc89df92d6eb3834022f73cd65adc8cdfcb92d  # v1.8.1
+        with:
+          sdk: "3.11.0"
+      - name: Cross-check version sources
+        run: dart tool/verify_versions.dart
 
   dry-run-famon-core:
     name: dart pub publish --dry-run (famon_core)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dart-lang/setup-dart@6afc89df92d6eb3834022f73cd65adc8cdfcb92d  # v1.8.1
         with:
           sdk: "3.11.0"
@@ -75,7 +62,9 @@ jobs:
     name: dart pub publish --dry-run (famon)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dart-lang/setup-dart@6afc89df92d6eb3834022f73cd65adc8cdfcb92d  # v1.8.1
         with:
           sdk: "3.11.0"
@@ -88,7 +77,9 @@ jobs:
     name: Analyze famon against the lowest admitted famon_core
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dart-lang/setup-dart@6afc89df92d6eb3834022f73cd65adc8cdfcb92d  # v1.8.1
         with:
           sdk: "3.11.0"
@@ -142,7 +133,9 @@ jobs:
     name: Run famon_core example
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dart-lang/setup-dart@6afc89df92d6eb3834022f73cd65adc8cdfcb92d  # v1.8.1
         with:
           sdk: "3.11.0"

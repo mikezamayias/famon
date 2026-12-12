@@ -7,8 +7,8 @@
 | [`famon_core`](https://pub.dev/packages/famon_core) | `packages/famon_core/` | Reusable library (parsing, formatting, persistence) |
 | [`famon`](https://pub.dev/packages/famon) | `.` (repo root) | CLI frontend, depends on `famon_core` |
 
-The packages now version independently, but a patch release may still bump both
-when both packages carry release-relevant changes.
+Version and release each package independently.
+Only raise the minimum `famon_core` version when the CLI needs a newer library.
 
 ## Branches
 
@@ -17,110 +17,109 @@ when both packages carry release-relevant changes.
 
 All feature and fix branches branch from `dev` (e.g. `feature/<name>`, `fix/<name>`) and merge back via pull requests targeting `dev`.
 
-> **Next release must be ≥ 1.4.2.** Both packages are at 1.4.1 on pub.dev — that is the live version. A 1.4.2 attempt was rolled back without ever shipping, so the next bump cannot reuse 1.4.1 and must pick 1.4.2 or later.
-
-### Merge strategy: rebase or squash, never "Create a merge commit"
-
-Repo settings disable "Allow merge commits" — only **Rebase and merge** and **Squash and merge** are available in the GitHub UI. This keeps `dev`'s commit graph linear, easier to review, and easier to bisect.
+Use squash or rebase when merging changes into `dev`.
+For the release pull request from `dev` to `main`, use a merge commit to preserve ancestry.
 
 ## Step-by-step
 
-Per the branching protocol, the bump goes through a `chore/release-X.Y.Z` branch off `dev` and lands via a PR back to `dev`. Steps 1–4 happen on that branch; step 5 runs from `dev` after the PR merges.
+Prepare the release on a `chore/release-X.Y.Z` branch off `dev`.
+The examples below release only `famon`.
 
-### 1. Bump every version source atomically
+### 1. Bump the selected package
 
 ```bash
-dart run tool/update_version.dart --package both X.Y.Z
+dart run tool/update_version.dart --package famon X.Y.Z
 ```
 
-`tool/update_version.dart` rewrites the selected package sources in a preflight + apply pipeline so a partial failure leaves the repo untouched. Use `--package famon`, `--package famon_core`, or `--package both`.
+- `--package famon` updates `pubspec.yaml` and `lib/src/version.dart` without changing the library or its dependency constraint.
+- `--package famon_core` updates only `packages/famon_core/pubspec.yaml`.
+- `--package both` sets both versions and the CLI's `famon_core` constraint to the same release number.
+  Use this only for an intentional synchronized release.
 
-- `pubspec.yaml` — `version:`
-- `pubspec.yaml` — `famon_core: ^X.Y.Z` constraint (kept in lockstep with the library so major bumps stay coherent)
-- `packages/famon_core/pubspec.yaml` — `version:`
-- `lib/src/version.dart` — `packageVersion` constant
+### 2. Update the changelog of each released package
 
-### 2. Update both changelogs
+Each package keeps its own changelog (Keep a Changelog format).
+Generate entries only for the selected packages:
 
-Both packages keep their own changelog (Keep a Changelog format):
+- `CHANGELOG.md` for `famon`, end-user-facing CLI changes.
+- `packages/famon_core/CHANGELOG.md` for `famon_core`, library API changes.
 
-- `CHANGELOG.md` — root, end-user-facing CLI changes.
-- `packages/famon_core/CHANGELOG.md` — library API changes.
-
-Add a new `## [X.Y.Z] - YYYY-MM-DD` section to each changelog, followed by a reference-style compare link:
+Add a new `## [X.Y.Z] - YYYY-MM-DD` section to each changelog being released, followed by a reference-style compare link:
 
 - root: `[X.Y.Z]: https://github.com/mikezamayias/famon/compare/famon-vPREVIOUS...famon-vX.Y.Z`
 - core: `[X.Y.Z]: https://github.com/mikezamayias/famon/compare/famon_core-vPREVIOUS...famon_core-vX.Y.Z`
 
-If a release only touches the CLI, the `famon_core` entry can simply note
-"no functional changes — version bumped to track CLI release."
-
-You can draft and validate both sections with the maintainer-only helper.
-The safe default is to generate and review the prompt first:
+Use the same `--package` selection for `prompt`, `draft` and `validate`.
+Omitting the flag preserves the old `both` behavior.
+Review the generated prompt before drafting:
 
 ```bash
-dart run tool/changelog.dart prompt X.Y.Z
+dart run tool/changelog.dart prompt X.Y.Z --package famon
 ```
 
 If the prompt looks reasonable, explicitly opt in to the LLM call:
 
 ```bash
-dart run tool/changelog.dart draft X.Y.Z --llm codex --yes
-dart run tool/changelog.dart validate X.Y.Z
+dart run tool/changelog.dart draft X.Y.Z --package famon --llm codex --yes
+dart run tool/changelog.dart validate X.Y.Z --package famon
 ```
 
-The helper only drafts text and validates formatting. Review the generated
-entries before committing the release-prep PR. The LLM path is guarded by
-`--yes`, a prompt-size budget, a short timeout, and fenced untrusted release
-data so commit messages and pull request titles are treated as data rather than
-instructions. Codex runs read-only with user config/rules ignored; Claude runs
-with no tools allowed. Do not bypass these safeguards or paste raw release
-history into an LLM prompt manually.
+Review the generated entries before committing.
+The helper requires `--yes` for model calls and limits the prompt size and execution time.
+It fences untrusted Git history as data, runs Codex read-only without user config or rules, and disables tools for Claude.
+Do not bypass these safeguards or paste raw history into a model prompt.
 
 ### 3. Run pre-push checks
 
-Per the project's branching protocol, every push runs format, analyzer (with `--fatal-warnings`), and the full test suite locally first. For a release commit, also dry-run both packages:
+Run formatting, analysis and tests in the root and again in `packages/famon_core/`.
+Run the version check and both publication dry runs from the root:
 
 ```bash
 dart format --set-exit-if-changed .
-dart analyze --fatal-warnings
+dart analyze --fatal-infos
 dart test
+dart tool/verify_versions.dart
 ./tool/dry_run_publish.sh
 ```
 
-The dry-runs should report zero warnings. A `dependency_overrides` hint is expected on the root `famon` package — it carries the local `path: packages/famon_core` override, which pub strips from the published pubspec but warns about during dry-run.
+`dart tool/verify_versions.dart` checks that the CLI `pubspec.yaml` version matches the `packageVersion` constant in `lib/src/version.dart`.
+It also checks that the local `famon_core` version satisfies the `famon_core` constraint in the root `pubspec.yaml`.
+It does not require the two package versions to be equal.
 
-`famon_core` must be dry-run from a temp copy of `packages/famon_core` (see `tool/dry_run_publish.sh` and `pr_publish_check.yaml`): the root `.pubignore` excludes `packages/` so `dart pub publish --dry-run` inside the monorepo path is not valid for the library.
+Both dry runs should report zero warnings.
+A hint about the local `dependency_overrides` entry in `famon` is expected.
+The helper copies `famon_core` outside the repository because the root `.pubignore` excludes `packages/`.
 
 ### 4. Commit, push the release branch, open the PR
 
-Stage explicitly (no `git add -A`):
+Stage explicitly (no `git add -A`) and only the files of the package or packages being released.
+For the CLI-only example:
 
 ```bash
-git add pubspec.yaml packages/famon_core/pubspec.yaml lib/src/version.dart \
-        CHANGELOG.md packages/famon_core/CHANGELOG.md
+git add pubspec.yaml lib/src/version.dart CHANGELOG.md
 git commit -m "chore(release): X.Y.Z"
 git push -u origin chore/release-X.Y.Z
 gh pr create --base dev --title "chore(release): X.Y.Z" --fill
 ```
 
-`pr_publish_check.yaml` runs on the PR and re-runs the version cross-check, both `dart pub publish --dry-run`s, and the `famon_core` example smoke run. Wait for it to go green, then merge the PR via the GitHub UI (or `gh pr merge`).
+For a `famon_core` release, stage `packages/famon_core/pubspec.yaml` and `packages/famon_core/CHANGELOG.md` instead.
+For a release of both, stage all five files.
+
+Wait for the version check, both publication dry runs and the library example to pass before merging.
 
 ### 5. Open the release-sync PR and tag
 
-After the release-prep PR (`chore/release-X.Y.Z`) merges into `dev`, switch to `dev`, pull, then run the helper from a clean working tree for each package being published:
+After the release-prep PR merges into `dev`, run the helper from a clean working tree for the selected package:
 
 ```bash
 git checkout dev
 git pull origin dev --ff-only
-./tool/release.sh famon_core X.Y.Z
 ./tool/release.sh famon X.Y.Z
 ```
 
-When both packages are bumped, release `famon_core` first and wait for pub.dev
-to index it before releasing `famon`. The `famon` publish job polls until
-pub.dev has a `famon_core` version that satisfies the constraint in the root
-`pubspec.yaml`, so `famon_core` 1.6.0 also satisfies `famon_core: ^1.5.3`.
+For a `famon_core` release, run `./tool/release.sh famon_core X.Y.Z` instead.
+If the CLI needs a new `famon_core` release, publish the library first and wait for pub.dev to index it.
+Otherwise the already published library can satisfy the CLI constraint.
 
 The helper is **PR-based**. It opens (or reuses) a `dev → main` pull request, waits for the required status checks to pass, merges the PR with the "merge" method so dev's commits become ancestors of main, then tags the resulting merge commit and pushes a package-specific tag (`famon-vX.Y.Z` or `famon_core-vX.Y.Z`). The "Protect main" repository ruleset rejects direct pushes to `main` for everyone, including admins — the release flow earns its merge the same way every other change does.
 
@@ -129,7 +128,8 @@ The helper is **PR-based**. It opens (or reuses) a `dev → main` pull request, 
 1. **Guards**: working tree must be clean; both `dev` and `main` must exist locally and match their `origin/...` counterparts; the selected package's version sources match `X.Y.Z`.
    - `famon`: root `pubspec.yaml`, `lib/src/version.dart`, and root `CHANGELOG.md`.
    - `famon_core`: `packages/famon_core/pubspec.yaml` and `packages/famon_core/CHANGELOG.md`.
-2. **Find or open the PR**: looks for an existing open PR with `base=main, head=dev`. If none, opens one titled `chore(release): <package> X.Y.Z → main`. The body asks the merger to use **Create a merge commit** — `tool/release.sh` requests this explicitly so dev's commits are preserved as main's ancestors. Squash would orphan dev's history relative to main and reintroduce the divergence this flow exists to prevent.
+2. **Find or open the PR**: reuse the open `dev` to `main` pull request or create one titled `chore(release): <package> X.Y.Z → main`.
+   Use **Create a merge commit** to preserve the commits from `dev` on `main`.
 3. **Wait for CI**: `gh pr checks <N> --watch --required` blocks until every required status check has finished. Required checks are the five configured on the "Protect main" ruleset: `build / build`, `Analyze + format + test (famon_core) / build`, `Verify version sources agree`, `dart pub publish --dry-run (famon)`, and `dart pub publish --dry-run (famon_core)`. A failed check exits the script with status 1 — fix the failure and re-run.
 4. **Merge the PR**: `gh pr merge <N> --merge`. Fails if `mergeStateStatus` is anything but `CLEAN/MERGEABLE` (e.g. unresolved review threads).
 5. **Pull main locally** and verify the merged tree still has `version: X.Y.Z` for the selected package.
@@ -147,7 +147,7 @@ Package tag pushes trigger two independent workflows in parallel:
 `publish.yaml` detects the package from the tag, verifies the selected package's
 version sources, then runs the matching publish job:
 
-1. **`verify-versions`** — fails fast if the tag and selected package version sources disagree, or if any source is empty.
+1. **`verify-versions`** checks the selected package against its tag, not against the other package.
 2. **`publish-core`** — `dart pub publish --dry-run` then `--force` for `famon_core`.
 3. **`publish-cli`** — polls `https://pub.dev/api/packages/famon_core` until a published `famon_core` version satisfies the constraint in the root `pubspec.yaml` (up to 5 minutes), then publishes the root `famon` package. `tool/famon_core_constraint.dart` reads the constraint and matches it against the published versions.
 
@@ -155,20 +155,15 @@ The CLI cannot publish before the required library version exists on pub.dev bec
 
 ### Recovery from a partial publish
 
-Pub.dev does not allow re-publishing the same version. If `publish-core` succeeds but `publish-cli` fails, `famon_core@X.Y.Z` is on pub.dev permanently and the CLI half is still missing. Recover by:
-
-1. Investigating the `publish-cli` failure (typically transient pub.dev 5xx or indexing latency).
-2. Bumping to the next patch (e.g. `1.4.3`) so both packages can be re-cut. Both packages always release together — `famon_core` will be re-published at the new patch even if its source is unchanged. Note this in the `famon_core` CHANGELOG as "version bumped to track CLI release."
+Check which package versions are already available on pub.dev before retrying.
+If the library was published but the CLI failed, fix the failure and retry only the CLI.
+Do not bump or publish the library again.
+A published version cannot be replaced.
 
 ### Authentication
 
-Both publish jobs use OIDC trusted publishing (`permissions: id-token: write` plus `dart-lang/setup-dart@v1`, no `PUB_TOKEN` env var). Both packages have GitHub Actions trusted publishing enabled on their pub.dev admin page with:
-
-- Repository: `mikezamayias/famon`
-- Tag pattern: `v{{version}}`
-- Enabled events: `push` only
-- Require GitHub Actions environment: off
-- GCP service account: off
+Both publish jobs use OpenID Connect (OIDC) trusted publishing with `id-token: write` and the pinned Dart setup action.
+The workflow expects `famon-v{{version}}` for `famon` and `famon_core-v{{version}}` for `famon_core` in the package settings on pub.dev.
 
 **Trusted publishing cannot be configured for a package that does not yet exist on pub.dev.** The very first publish of a new package must be done manually (see [Manual publish](#manual-publish) below); after the package appears on pub.dev, return to its admin page and enable Automated publishing.
 
@@ -176,21 +171,16 @@ Both publish jobs use OIDC trusted publishing (`permissions: id-token: write` pl
 
 `.github/workflows/pr_publish_check.yaml` runs on every PR (and push to `dev`/`main`) that touches publish-relevant files (`pubspec.yaml`, `lib/src/version.dart`, `packages/famon_core/**`, `.pubignore`, `tool/update_version.dart`, `tool/release.sh`, the publish workflows). It runs five jobs:
 
-- `verify-versions-consistent` — same cross-check as the tag-time job, minus the tag comparison.
+- `verify-versions-consistent` - runs `dart tool/verify_versions.dart`: the CLI version matches its Dart constant and the local `famon_core` satisfies the root constraint.
 - `dry-run-famon-core` and `dry-run-famon` — `dart pub publish --dry-run` for both packages, catching publish-blocking issues before tagging.
 - `verify-core-constraint` — copies the CLI to a temp directory, removes `dependency_overrides`, pins `famon_core` to the lowest version the root constraint admits, and runs `dart analyze`. This fails when the CLI uses a `famon_core` API that the constraint does not guarantee. When that lowest version is not on pub.dev yet, the job passes with a notice, because `publish-cli` waits for a matching `famon_core` before it publishes `famon`.
 - `example-smoke-run` — executes `packages/famon_core/example/famon_core_example.dart` to keep the published example honest.
 
 ## Manual publish
 
-Required for the very first publish of either package (pub.dev cannot configure trusted publishing for a package that does not yet exist), and useful as a recovery path if the workflow is unavailable:
-
-```bash
-dart pub login
-(cd packages/famon_core && dart pub publish)
-sleep 60
-dart pub publish
-```
+For the first publication of a package, sign in with `dart pub login` and publish only that package.
+Run `dart pub publish` from the root for `famon`.
+For `famon_core`, use a clean copy of `packages/famon_core/` outside the repository, as in the dry run.
 
 ## Dependabot
 

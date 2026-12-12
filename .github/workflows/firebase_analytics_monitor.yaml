@@ -11,7 +11,6 @@ on:
       - main
     paths:
       - ".github/workflows/firebase_analytics_monitor.yaml"
-      - ".github/workflows/dart_package.yaml"
       - "analysis_options.yaml"
       - "bin/**"
       - "lib/**"
@@ -23,44 +22,59 @@ on:
       - "packages/famon_core/pubspec.yaml"
       - "codecov.yml"
 
+permissions:
+  contents: read
+
 jobs:
   semantic-pull-request:
-    # Same check name as the former reusable workflow job, so branch protection keeps matching.
-    name: semantic-pull-request / build
-    runs-on: ubuntu-latest
     permissions:
       pull-requests: read
-    steps:
-      - name: 🤖 Ensure Commit is Semantic
-        if: github.event_name == 'pull_request'
-        uses: amannn/action-semantic-pull-request@48f256284bd46cdaab1048c3721360e808335d50  # v6.1.1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          validateSingleCommit: false
-          ignoreLabels: |
-            bot
-            ignore-semantic-pull-request
-          wip: false
+    uses: VeryGoodOpenSource/very_good_workflows/.github/workflows/semantic_pull_request.yml@33d441b1f92ff046f1945309a204d9ed039e6fc9  # v2.1.0
 
+  # VGV 2.1.0 activates CLI 1.5.0 before setup and has no CLI version input.
   build:
-    uses: ./.github/workflows/dart_package.yaml
+    uses: VeryGoodOpenSource/very_good_workflows/.github/workflows/dart_package.yml@33d441b1f92ff046f1945309a204d9ed039e6fc9  # v2.1.0
     with:
-      min_coverage: 15  # Current baseline, target: 50%+ coverage
+      dart_sdk: "3.14.3"
+      setup: |
+        dart pub global activate very_good_cli 1.8.0
+        dart run build_runner build
+        very_good dart test --run-skipped --tags version-verify --no-optimization
+      run_bloc_lint: true
+      min_coverage: 15
+      artifact_name: cli-coverage
+      artifact_paths: coverage/lcov.info
 
   build-core:
     name: Analyze + format + test (famon_core)
-    uses: ./.github/workflows/dart_package.yaml
+    uses: VeryGoodOpenSource/very_good_workflows/.github/workflows/dart_package.yml@33d441b1f92ff046f1945309a204d9ed039e6fc9  # v2.1.0
     with:
+      dart_sdk: "3.14.3"
       working_directory: packages/famon_core
-      delete_conflicting_outputs: true
-      min_coverage: 0  # famon_core has near-zero coverage today; raise once real tests land
+      setup: |
+        dart pub global activate very_good_cli 1.8.0
+        dart run build_runner build --delete-conflicting-outputs
+      run_bloc_lint: true
+      min_coverage: 0
+      artifact_name: core-coverage
+      artifact_paths: packages/famon_core/coverage/lcov.info
 
   spell-check:
-    # Same check name as the former reusable workflow job, so branch protection keeps matching.
-    name: spell-check / build
+    uses: VeryGoodOpenSource/very_good_workflows/.github/workflows/spell_check.yml@33d441b1f92ff046f1945309a204d9ed039e6fc9  # v2.1.0
+    with:
+      includes: |
+        **/*.md
+        !brick/**/*.md
+        .*/**/*.md
+      modified_files_only: false
+      check_pr_title: false
+
+  coverage:
+    name: 📊 Upload Coverage
+    needs: [build, build-core]
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
     steps:
       - name: 📚 Git Checkout
@@ -68,94 +82,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: 🪄 Spell Check
-        uses: streetsidesoftware/cspell-action@de2a73e963e7443969755b648a1008f77033c5b2  # v8.4.0
-        with:
-          config: .github/cspell.json
-          files: |
-            **/*.md
-            !brick/**/*.md
-            .*/**/*.md
-          incremental_files_only: false
-          root: .
-          verbose: false
-
-  verify-version:
-    runs-on: ubuntu-latest
-    steps:
-      - name: 📚 Git Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: 🎯 Setup Dart
-        uses: dart-lang/setup-dart@6afc89df92d6eb3834022f73cd65adc8cdfcb92d  # v1.8.1
-        with:
-          sdk: "3.11.0"
-
-      - name: 📦 Install Dependencies
+      - name: Collect coverage from both package builds
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          dart pub get
-
-      - name: 🔨 Generate Code
-        run: dart run build_runner build --delete-conflicting-outputs
-
-      - name: 🔎 Verify version
-        run: dart run test --run-skipped -t version-verify
-
-  coverage:
-    name: 📊 Upload Coverage
-    runs-on: ubuntu-latest
-    steps:
-      - name: 📚 Git Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: 🎯 Setup Dart
-        uses: dart-lang/setup-dart@6afc89df92d6eb3834022f73cd65adc8cdfcb92d  # v1.8.1
-        with:
-          sdk: "3.11.0"
-
-      - name: 📦 Install Dependencies (root)
-        run: dart pub get
-
-      - name: 📦 Install Dependencies (famon_core)
-        run: dart pub get
-        working-directory: packages/famon_core
-
-      - name: 🔨 Generate Code (root)
-        run: dart run build_runner build --delete-conflicting-outputs
-
-      - name: 🔨 Generate Code (famon_core)
-        run: dart run build_runner build --delete-conflicting-outputs
-        working-directory: packages/famon_core
-
-      - name: 🧪 Run Tests with Coverage (root)
-        run: dart test --coverage=coverage
-
-      - name: 🧪 Run Tests with Coverage (famon_core)
-        run: dart test --coverage=coverage
-        working-directory: packages/famon_core
-
-      - name: 📊 Format Coverage
-        run: |
-          dart pub global activate coverage 1.16.2
-          dart pub global run coverage:format_coverage \
-            --lcov --in=coverage --out=coverage/lcov.info \
-            --report-on=lib
-          dart pub global run coverage:format_coverage \
-            --lcov --in=packages/famon_core/coverage \
-            --out=coverage/lcov-core.info \
-            --report-on=packages/famon_core/lib
+          gh run download "$GITHUB_RUN_ID" --name cli-coverage --name core-coverage --dir coverage
+          # Very Good CLI reports paths relative to each package, not the repository.
+          sed -i 's|^SF:lib/|SF:packages/famon_core/lib/|' coverage/core-coverage/lcov.info
+          grep -q '^SF:lib/' coverage/cli-coverage/lcov.info
+          grep -q '^SF:packages/famon_core/lib/' coverage/core-coverage/lcov.info
 
       - name: 📤 Upload CLI Coverage to Codecov
         uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f  # v7.0.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: coverage/lcov.info
+          files: coverage/cli-coverage/lcov.info
           flags: cli
-          # Upload only the file above, so each flag holds only its own package.
           disable_search: true
           fail_ci_if_error: false
           version: v11.3.2
@@ -165,9 +107,8 @@ jobs:
         uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f  # v7.0.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: coverage/lcov-core.info
+          files: coverage/core-coverage/lcov.info
           flags: core
-          # Upload only the file above, so each flag holds only its own package.
           disable_search: true
           fail_ci_if_error: false
           version: v11.3.2

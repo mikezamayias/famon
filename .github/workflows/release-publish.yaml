@@ -10,7 +10,9 @@ on:
       # in-flight reverts/hotfixes still trigger a publish. Remove after the
       # first per-package release ships.
       - "v*.*.*"
-  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -34,7 +36,7 @@ jobs:
           case "$GIT_REF" in
             refs/tags/*) TAG="${GIT_REF#refs/tags/}" ;;
             *)
-              echo "::error::Expected refs/tags/* ref, got: $GIT_REF. Dispatch this workflow with --ref <package-tag>."
+              echo "::error::Expected a release tag."
               exit 1
               ;;
           esac
@@ -57,6 +59,10 @@ jobs:
               exit 1
               ;;
           esac
+          if [[ ! "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release version."
+            exit 1
+          fi
           echo "Tag $TAG → package=$pkg version=$ver"
           echo "package=$pkg" >> "$GITHUB_OUTPUT"
           echo "version=$ver" >> "$GITHUB_OUTPUT"
@@ -69,6 +75,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Check the release commit is on main
+        run: |
+          set -euo pipefail
+          tag=$(git rev-parse --verify "refs/tags/$GITHUB_REF_NAME^{commit}")
+          # main can advance while a run queues. Merged dev commits were never main tips.
+          if [[ "$(git rev-parse HEAD)" != "$tag" ]] ||
+             ! git rev-list --first-parent refs/remotes/origin/main | grep -Fx "$tag" > /dev/null; then
+            echo "::error::The checked-out tag must point to a commit on main's first-parent history."
+            exit 1
+          fi
       - name: Check tag matches version sources
         env:
           PKG: ${{ needs.detect.outputs.package }}
@@ -129,6 +146,7 @@ jobs:
     if: needs.detect.outputs.package == 'famon_core' || needs.detect.outputs.package == 'both'
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -163,6 +181,7 @@ jobs:
       (needs.detect.outputs.package == 'famon' || needs.detect.outputs.package == 'both')
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -211,3 +230,17 @@ jobs:
         run: dart pub publish --dry-run
       - name: Publish
         run: dart pub publish --force
+
+  release:
+    needs: [detect, publish-core, publish-cli]
+    # A single-package tag skips the other publisher. A legacy tag needs both.
+    if: |
+      !cancelled() && !failure() &&
+      (needs.detect.outputs.package == 'famon' || needs.publish-core.result == 'success') &&
+      (needs.detect.outputs.package == 'famon_core' || needs.publish-cli.result == 'success')
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-announce.yaml
+    with:
+      package: ${{ needs.detect.outputs.package }}
+      version: ${{ needs.detect.outputs.version }}

@@ -109,15 +109,16 @@ Wait for the version check, both publication dry runs and the library example to
 
 ### 5. Open the release-sync PR and tag
 
-After the release-prep PR merges into `dev`, run the helper from a clean working tree for the selected package:
+After the release-prep PR merges into `dev`, a repository admin runs the helper from a clean working tree for the selected package.
+Only admins can create release tags, and the repository rules prohibit moving or deleting them, even for admins.
 
 ```bash
 git checkout dev
 git pull origin dev --ff-only
-./tool/release.sh famon X.Y.Z
+bash tool/release.sh famon X.Y.Z
 ```
 
-For a `famon_core` release, run `./tool/release.sh famon_core X.Y.Z` instead.
+For a `famon_core` release, run `bash tool/release.sh famon_core X.Y.Z` instead.
 If the CLI needs a new `famon_core` release, publish the library first and wait for pub.dev to index it.
 Otherwise the already published library can satisfy the CLI constraint.
 
@@ -131,34 +132,49 @@ The helper is **PR-based**. It opens (or reuses) a `dev → main` pull request, 
 2. **Find or open the PR**: reuse the open `dev` to `main` pull request or create one titled `chore(release): <package> X.Y.Z → main`.
    Use **Create a merge commit** to preserve the commits from `dev` on `main`.
 3. **Wait for CI**: `gh pr checks <N> --watch --required` blocks until every required status check has finished. Required checks are the five configured on the "Protect main" ruleset: `build / build`, `Analyze + format + test (famon_core) / build`, `Verify version sources agree`, `dart pub publish --dry-run (famon)`, and `dart pub publish --dry-run (famon_core)`. A failed check exits the script with status 1 — fix the failure and re-run.
-4. **Merge the PR**: `gh pr merge <N> --merge`. Fails if `mergeStateStatus` is anything but `CLEAN/MERGEABLE` (e.g. unresolved review threads).
-5. **Pull main locally** and verify the merged tree still has `version: X.Y.Z` for the selected package.
-6. **Tag and push**: creates an annotated package tag (`famon-vX.Y.Z` or `famon_core-vX.Y.Z`) on the new `main` HEAD and pushes it. The tag push triggers `.github/workflows/publish.yaml`.
+4. **Merge the PR** only if the head still matches the checked `dev` commit.
+5. **Verify the target**: `origin/main` must contain that commit with the same tracked files.
+   If `dev` was already merged, the helper skips steps 2 to 4 and still checks the target.
+6. **Tag and push** only the selected annotated tag (`famon-vX.Y.Z` or `famon_core-vX.Y.Z`) at that exact commit on `main`.
 
-If you use the **Manual Release** GitHub Actions workflow instead of running `tool/release.sh` locally, provide both the package and version inputs. The workflow delegates to `tool/release.sh <package> <version>`, then dispatches the publish and GitHub-release workflows against the package tag because tags pushed with `GITHUB_TOKEN` do not trigger follow-up `push` workflows.
+The **Manual Release** workflow on `dev` runs the helper with `--prepare-only` through step 5.
+It cannot create protected tags.
+After verifying the package, version and commit in the job log, a repository admin runs the printed commands locally to complete step 6.
 
 ## Automated publish workflow
 
-Package tag pushes trigger two independent workflows in parallel:
+A release tag push starts `release-publish.yaml`.
+The old `publish.yaml` and `github-release.yaml` workflows are disabled in GitHub so that tagging an earlier revision cannot start either legacy job.
 
-- `.github/workflows/publish.yaml` — publishes the package selected by the tag.
-- `.github/workflows/github-release.yaml` — creates a GitHub Release with that package's changelog body.
-
-`publish.yaml` detects the package from the tag, verifies the selected package's
-version sources, then runs the matching publish job:
-
-1. **`verify-versions`** checks the selected package against its tag, not against the other package.
-2. **`publish-core`** — `dart pub publish --dry-run` then `--force` for `famon_core`.
-3. **`publish-cli`** — polls `https://pub.dev/api/packages/famon_core` until a published `famon_core` version satisfies the constraint in the root `pubspec.yaml` (up to 5 minutes), then publishes the root `famon` package. `tool/famon_core_constraint.dart` reads the constraint and matches it against the published versions.
+1. **`verify-versions`** checks that the tag matches the checkout and belongs to the first-parent history of `main`, then validates the selected package's version sources.
+   This accepts a verified release commit if `main` advanced while the job was queued, but not a commit from a merged side branch.
+2. **`publish-core`** validates and publishes `famon_core` when selected.
+3. **`publish-cli`** waits up to five minutes for a compatible published library before publishing `famon` when selected.
+4. **`release`** calls `release-announce.yaml` only after all selected publishers succeed.
+   It confirms each exact package version on pub.dev before creating a GitHub Release from the corresponding changelog.
+   If only this step fails, use **Re-run failed jobs** on the original run instead of publishing again or moving the tag.
 
 The CLI cannot publish before the required library version exists on pub.dev because the published `famon` pubspec resolves `famon_core: ^X.Y.Z` from pub.dev (the local `dependency_overrides` is stripped on publish).
 
 ### Recovery from a partial publish
 
 Check which package versions are already available on pub.dev before retrying.
-If the library was published but the CLI failed, fix the failure and retry only the CLI.
+If the library was published but the CLI failed before upload, fix the failure and retry only the CLI.
 Do not bump or publish the library again.
 A published version cannot be replaced.
+
+If an upload failed after pub.dev accepted it, **do not retry the upload**.
+The failed publisher intentionally blocks the automatic announcement.
+Recover manually for each package on the tag:
+
+1. Fetch the tag and `origin/main` and confirm `git rev-parse "$TAG^{commit}"` appears in `git rev-list --first-parent origin/main`.
+2. Fetch `https://pub.dev/api/packages/PACKAGE/versions/VERSION` and verify the exact package, version and absence of retraction.
+   Download `https://pub.dev/api/archives/PACKAGE-VERSION.tar.gz` into an empty directory and compare its SHA-256 digest with `archive_sha256` from that response.
+3. Without running archive contents, compare the complete file list and each file's bytes against the tag's package tree, accounting for `.pubignore` and pub's automatic exclusions.
+   Use the repository root for `famon` and `packages/famon_core/` for the library.
+   Stop on any discrepancy or missing evidence.
+4. Only after every selected package matches, use **Releases → Draft a new release** on GitHub, select the existing tag, and publish its matching changelog section.
+   Never create a replacement tag.
 
 ### Authentication
 

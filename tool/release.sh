@@ -4,7 +4,7 @@
 # request, waits for the required CI checks to pass, merges the PR
 # with the "merge" method so dev's commits become ancestors of main,
 # then tags the resulting merge commit on main. The tag push triggers
-# .github/workflows/publish.yaml, which publishes the corresponding
+# .github/workflows/release-publish.yaml, which publishes the corresponding
 # package to pub.dev.
 #
 # Per-package versioning (decoupled since 2026-05-24):
@@ -25,6 +25,9 @@
 # does. Trusted-publishing OIDC still authenticates the publish jobs
 # triggered by the tag push.
 #
+# Only repository admins can create release tags. The manual workflow uses
+# --prepare-only to stop at the verified merge without a tag or a bypass.
+#
 # Prerequisites:
 # - `gh` CLI is installed and authenticated for this repository.
 # - The release-prep PR (`chore(release): <pkg> X.Y.Z`) has already
@@ -35,9 +38,10 @@ set -euo pipefail
 
 PACKAGE="${1:-}"
 VERSION="${2:-}"
+MODE="${3:-}"
 
-if [[ -z "$PACKAGE" || -z "$VERSION" ]]; then
-  echo "Usage: $0 <famon|famon_core> <version>" >&2
+if [[ -z "$PACKAGE" || -z "$VERSION" || $# -gt 3 || ( $# -eq 3 && "$MODE" != --prepare-only ) ]]; then
+  echo "Usage: $0 <famon|famon_core> <version> [--prepare-only]" >&2
   echo "Example: $0 famon 1.5.1" >&2
   exit 1
 fi
@@ -136,8 +140,15 @@ tag_main() {
   # would also allow unreviewed content added to main after the merge.
   if ! git merge-base --is-ancestor "$DEV_SHA" "$main_sha" ||
      [[ "$(git rev-parse "$DEV_SHA^{tree}")" != "$(git rev-parse "$main_sha^{tree}")" ]]; then
-    echo "origin/main must contain the checked dev commit with identical contents. Tag aborted." >&2
+    echo "origin/main must contain the checked dev commit with identical contents. Release aborted." >&2
     exit 1
+  fi
+  if [[ "$MODE" == --prepare-only ]]; then
+    echo "Prepared $TAG at $main_sha. No tag created. An admin can finish locally:"
+    echo "git fetch origin && test \"\$(git rev-parse origin/main)\" = $main_sha &&"
+    echo "git tag -a $TAG -m 'Release $PACKAGE $VERSION' $main_sha &&"
+    echo "git -c push.followTags=false push origin refs/tags/$TAG"
+    return
   fi
   git checkout main
   if ! git merge --ff-only "$main_sha" || [[ "$(git rev-parse HEAD)" != "$main_sha" ]]; then
@@ -163,7 +174,7 @@ if [[ -z "$PR_NUMBER" ]]; then
   if ! PR_URL="$(gh pr create \
     --base main --head dev \
     --title "chore(release): $PACKAGE $VERSION → main" \
-    --body $'Automated release-sync PR opened by `tool/release.sh '"$PACKAGE $VERSION"$'`.\n\nMerges `dev` into `main` so the next `'"$TAG"$'` tag points at the resulting merge commit. The tag push triggers `.github/workflows/publish.yaml`, which publishes `'"$PACKAGE"$'` to pub.dev via OIDC trusted publishing.\n\nUse **Create a merge commit** when merging this PR — `tool/release.sh` requests it explicitly. Squash would lose dev\'s commit ancestry on main and reintroduce the divergence this PR-based flow is designed to fix.' 2>&1)"; then
+    --body $'Automated release-sync PR opened by `tool/release.sh '"$PACKAGE $VERSION"$'`.\n\nMerges `dev` into `main` so the next `'"$TAG"$'` tag points at the resulting merge commit. The tag push triggers `.github/workflows/release-publish.yaml`, which publishes `'"$PACKAGE"$'` to pub.dev via OIDC trusted publishing.\n\nUse **Create a merge commit** when merging this PR — `tool/release.sh` requests it explicitly. Squash would lose dev\'s commit ancestry on main and reintroduce the divergence this PR-based flow is designed to fix.' 2>&1)"; then
     echo "gh pr create failed:" >&2
     echo "$PR_URL" >&2
     exit 1

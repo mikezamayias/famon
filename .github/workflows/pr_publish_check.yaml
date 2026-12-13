@@ -18,7 +18,7 @@ on:
       - "tool/release.sh"
       - "tool/famon_core_constraint.dart"
       - "tool/verify_versions.dart"
-      - ".github/workflows/publish.yaml"
+      - ".github/workflows/release-publish.yaml"
       - ".github/workflows/pr_publish_check.yaml"
 
 concurrency:
@@ -104,7 +104,7 @@ jobs:
           echo "version=$LOWER" >> "$GITHUB_OUTPUT"
           echo "published=$PUBLISHED" >> "$GITHUB_OUTPUT"
           if [ "$PUBLISHED" = false ]; then
-            echo "::notice::famon_core $LOWER is not on pub.dev yet, so the CLI cannot be checked against it. publish.yaml waits for a matching famon_core before it publishes famon."
+            echo "::notice::famon_core $LOWER is not on pub.dev yet, so the CLI cannot be checked against it. release-publish.yaml waits for a matching famon_core before it publishes famon."
           fi
       - name: Analyze the CLI against famon_core ${{ steps.lower.outputs.version }}
         if: steps.lower.outputs.published == 'true'

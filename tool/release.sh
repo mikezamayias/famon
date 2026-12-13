@@ -127,34 +127,37 @@ case "$PACKAGE" in
     ;;
 esac
 
-# Refresh origin/main right before the SHA compare so the "dev == main"
-# shortcut can't be tricked by a fetch that happened minutes earlier.
-git fetch origin +refs/heads/main:refs/remotes/origin/main
+DEV_SHA="$(git rev-parse HEAD)"
 
-# Re-use an existing open release PR if one is already there.
+tag_main() {
+  local main_sha
+  main_sha="$(git rev-parse refs/remotes/origin/main)"
+  # A release merge preserves dev's tree, not its commit ID. Ancestry alone
+  # would also allow unreviewed content added to main after the merge.
+  if ! git merge-base --is-ancestor "$DEV_SHA" "$main_sha" ||
+     [[ "$(git rev-parse "$DEV_SHA^{tree}")" != "$(git rev-parse "$main_sha^{tree}")" ]]; then
+    echo "origin/main must contain the checked dev commit with identical contents. Tag aborted." >&2
+    exit 1
+  fi
+  git checkout main
+  if ! git merge --ff-only "$main_sha" || [[ "$(git rev-parse HEAD)" != "$main_sha" ]]; then
+    echo "Local main must match origin/main. Tag aborted." >&2
+    exit 1
+  fi
+  git tag -a "$TAG" -m "Release $PACKAGE $VERSION" "$main_sha"
+  git -c push.followTags=false push origin "refs/tags/$TAG"
+  echo "Tagged $TAG at $main_sha."
+}
+
+git fetch origin +refs/heads/main:refs/remotes/origin/main
+if git merge-base --is-ancestor "$DEV_SHA" refs/remotes/origin/main; then
+  tag_main
+  exit 0
+fi
+
 PR_NUMBER="$(gh pr list \
   --base main --head dev \
   --state open --json number --jq '.[0].number // empty')"
-
-# Skip PR creation if dev == main (e.g. a prior package release already
-# merged dev → main and no new commits arrived since). Tag directly.
-DEV_SHA="$(git rev-parse dev)"
-MAIN_SHA="$(git rev-parse origin/main)"
-
-if [[ -z "$PR_NUMBER" && "$DEV_SHA" == "$MAIN_SHA" ]]; then
-  echo "dev is already at main ($DEV_SHA). Skipping PR — tagging directly."
-  git checkout main
-  if ! git merge --ff-only origin/main; then
-    echo "Failed to fast-forward local 'main' to origin/main before direct tag." >&2
-    exit 1
-  fi
-  git tag -a "$TAG" -m "Release $PACKAGE $VERSION"
-  git push origin "$TAG"
-  echo
-  echo "Tagged $TAG at $(git rev-parse main)."
-  echo "Tag pushed. .github/workflows/publish.yaml will publish $PACKAGE."
-  exit 0
-fi
 
 if [[ -z "$PR_NUMBER" ]]; then
   if ! PR_URL="$(gh pr create \
@@ -188,38 +191,10 @@ if [[ "$STATE" != "CLEAN/MERGEABLE" && "$STATE" != "UNSTABLE/MERGEABLE" ]]; then
   exit 1
 fi
 
-if ! gh pr merge "$PR_NUMBER" --merge; then
+if ! gh pr merge "$PR_NUMBER" --merge --match-head-commit "$DEV_SHA"; then
   echo "gh pr merge failed for PR #$PR_NUMBER." >&2
   exit 1
 fi
 
-git checkout main
 git fetch origin +refs/heads/main:refs/remotes/origin/main
-if ! git merge --ff-only origin/main; then
-  echo "Failed to fast-forward local 'main' to origin/main after PR merge. Tag aborted." >&2
-  exit 1
-fi
-
-# Post-merge sanity: confirm the version the package owns actually reached main.
-case "$PACKAGE" in
-  famon)
-    if ! grep -qF "version: $VERSION" pubspec.yaml; then
-      echo "After merge, pubspec.yaml on main does not say version $VERSION." >&2
-      echo "Inspect the merged result and re-run with a fresh tag if needed." >&2
-      exit 1
-    fi
-    ;;
-  famon_core)
-    if ! grep -qF "version: $VERSION" packages/famon_core/pubspec.yaml; then
-      echo "After merge, packages/famon_core/pubspec.yaml on main does not say version $VERSION." >&2
-      exit 1
-    fi
-    ;;
-esac
-
-git tag -a "$TAG" -m "Release $PACKAGE $VERSION"
-git push origin "$TAG"
-
-echo
-echo "Tagged $TAG at $(git rev-parse main)."
-echo "Tag pushed. .github/workflows/publish.yaml will publish $PACKAGE."
+tag_main

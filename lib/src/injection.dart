@@ -12,4 +12,4 @@ final GetIt getIt = GetIt.instance;
 @InjectableInit(
   externalPackageModulesBefore: [ExternalModule(FamonCorePackageModule)],
 )
-Future<void> configureDependencies() async => getIt.init();
+Future<void> configureDependencies() => getIt.init();

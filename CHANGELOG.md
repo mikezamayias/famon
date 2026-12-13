@@ -22,6 +22,14 @@ output-format change, or runtime behavior change).
 
 <!-- Add entries under: ### Added / Changed / Deprecated / Removed / Fixed / Security -->
 
+## [1.6.1] - 2026-12-12
+
+[1.6.1]: https://github.com/mikezamayias/famon/compare/famon-v1.6.0...famon-v1.6.1
+
+### Fixed
+
+- `famon monitor` and `famon filter` no longer crash at startup on Windows.
+
 ## [1.6.0] - 2026-12-09
 
 [1.6.0]: https://github.com/mikezamayias/famon/compare/famon-v1.5.2...famon-v1.6.0

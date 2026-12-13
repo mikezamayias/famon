@@ -57,7 +57,8 @@ class FileDialogService implements FileDialogInterface {
       _logger?.statusDetail(
         'Native file dialog failed; using terminal prompt: $e',
       );
-      return promptForPath(defaultFileName: defaultFileName);
+      final path = await promptForPath(defaultFileName: defaultFileName);
+      return path;
     }
   }
 

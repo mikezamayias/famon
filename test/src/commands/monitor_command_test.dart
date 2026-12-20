@@ -168,10 +168,14 @@ void main() {
     late MockEventCache eventCache;
     late Map<Duration, void Function()> periodicTimers;
     late CommandRunner<int> runner;
+    late MockLogParser parser;
 
     const eventLine = 'event-line';
 
-    setUpAll(() => registerFallbackValue(PlatformType.android));
+    setUpAll(() {
+      registerFallbackValue(PlatformType.android);
+      registerFallbackValue(createMockAnalyticsEvent());
+    });
 
     setUp(() {
       logger = MockLogger();
@@ -199,7 +203,7 @@ void main() {
       when(
         () => logSourceFactory.create(any()),
       ).thenAnswer((_) async => logSource);
-      final parser = MockLogParser();
+      parser = MockLogParser();
       when(() => parser.parse(any())).thenReturn(
         createMockAnalyticsEvent(
           eventName: 'add_to_cart',
@@ -512,5 +516,100 @@ void main() {
       verify(() => logger.info('')).called(3);
       verifyNever(() => logger.err(any(), style: any(named: 'style')));
     });
+
+    test('matches event and item keys before choosing fields to print',
+        () async {
+      const prefix =
+          '12-21 10:00:01.100 I/FA-SVC  : Logging event: origin=app,';
+      final logParser = LogParserService();
+      when(() => parser.parse(any())).thenAnswer(
+        (call) => logParser.parse(call.positionalArguments.first as String),
+      );
+      final status = await runMonitor(
+        devNullStdin(),
+        () async {
+          logcat.add(
+            utf8.encode(
+              '${prefix}name=purchase,params=Bundle[{order=A,note=coupon}]\n'
+              '${prefix}name=purchase,params=Bundle[{order=B,coupon=SAVE}]\n'
+              '${prefix}name=purchase,params=Bundle[{order=C,'
+              'items=[Bundle[{coupon=TEA}]]}]\n'
+              '${prefix}name=login,params=Bundle[{coupon=SAVE}]\n',
+            ),
+          );
+          await logcat.close();
+        },
+        extraArgs: [
+          '-p',
+          'android',
+          '-s',
+          'refund, purchase',
+          '--has-param',
+          'discount, coupon',
+          '-P',
+          'value, order',
+        ],
+      );
+
+      expect(status, 0);
+      final lines = verify(() => logger.info(captureAny())).captured;
+      expect(lines, [contains('{order: B}'), contains('{order: C}')]);
+      verify(() => eventCache.addFullEvent(any())).called(4);
+    });
+
+    test('trims global parameter names and hides the matching fields',
+        () async {
+      final status = await runMonitor(
+        devNullStdin(),
+        logcat.close,
+        extraArgs: ['-g', 'value, currency', '--hide-global-params'],
+      );
+
+      expect(status, 0);
+      verify(() => logger.info(any(that: endsWith(' | {}')))).called(1);
+    });
+
+    test('a filtered event still confirms that logs are arriving', () async {
+      late void Function() checkForLogs;
+      when(logSource.getTroubleshootingTips).thenReturn([]);
+      await runZoned(
+        () => runMonitor(
+          devNullStdin(),
+          () async {
+            checkForLogs();
+            await logcat.close();
+          },
+          extraArgs: ['--has-param', 'coupon'],
+        ),
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            final timer = parent.createTimer(zone, duration, callback);
+            if (duration == troubleshootingTimeout) {
+              timer.cancel();
+              checkForLogs = callback;
+            }
+            return timer;
+          },
+        ),
+      );
+      verifyNever(logSource.getTroubleshootingTips);
+      verifyNever(() => logger.info(any()));
+    });
+
+    for (final option in ['--has-param', '--show-only', '--show-only-params']) {
+      test('rejects a blank $option before opening the log', () async {
+        await expectLater(
+          runner.run(['monitor', option, ' , ']),
+          throwsA(
+            isA<UsageException>().having(
+              (e) => e.message,
+              'message',
+              contains('at least one name'),
+            ),
+          ),
+        );
+        verifyNever(logSource.checkToolsAvailable);
+      });
+    }
   });
 }

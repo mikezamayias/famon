@@ -638,6 +638,75 @@ void main() {
         verifyNever(() => mockLogger.err(any(that: startsWith('❌'))));
       });
 
+      test('only matching events count toward --limit and --persist', () async {
+        const prefix = '12-21 10:00:01.100 I/FA-SVC  : Logging event: '
+            'origin=app,';
+        final parser = LogParserService();
+        when(() => mockLogParser.parse(any())).thenAnswer(
+          (call) => parser.parse(call.positionalArguments.first as String),
+        );
+        when(() => mockEventRepository.saveEvent(any()))
+            .thenAnswer((_) async => 1);
+
+        final status = await runFilter([
+          '--hide',
+          'login, view_cart',
+          '--has-param',
+          'coupon',
+          '--has-param',
+          'discount',
+          '--add-param',
+          'refund:discount:yes',
+          '--persist',
+          '--limit',
+          '2',
+        ], () async {
+          logcat.add(
+            utf8.encode(
+              '${prefix}name=view_cart,params=Bundle[{coupon=SAVE}]\n'
+              '${prefix}name=purchase,params=Bundle[{note=coupon}]\n'
+              '${prefix}name=purchase,params=Bundle[{'
+              'items=[Bundle[{coupon=X}]]}]\n'
+              '${prefix}name=refund,params=Bundle[{value=10}]\n'
+              '${prefix}name=checkout,params=Bundle[{coupon=Y}]\n',
+            ),
+          );
+          await logcat.close();
+        });
+
+        expect(status, 0);
+        final lines = verify(() => mockLogger.info(captureAny())).captured;
+        expect(lines, [contains('coupon: X'), contains(' | refund | ')]);
+        final saved = verify(
+          () => mockEventRepository.saveEvent(captureAny()),
+        ).captured.cast<AnalyticsEvent>();
+        expect(saved.map((e) => e.eventName), ['purchase', 'refund']);
+        expect(saved.first.items.single['coupon'], 'X');
+      });
+
+      for (final option in ['-s', '-P', '--has-param']) {
+        test('rejects a blank $option before persisting events', () async {
+          await expectLater(
+            runner.run(['filter', option, ' , ', '--persist']),
+            throwsA(isA<UsageException>()),
+          );
+          verifyNever(() => mockProcessManager.start(any()));
+        });
+      }
+
+      test('rejects --has-param with aggregate statistics', () async {
+        await expectLater(
+          runner.run(['filter', '--stats-only', '--has-param', 'coupon']),
+          throwsA(
+            isA<UsageException>().having(
+              (e) => e.message,
+              'message',
+              contains('--stats-only'),
+            ),
+          ),
+        );
+      });
+
       test('stops with status 0 when the stderr reader closes', () async {
         final stderrDone = Completer<void>();
         final stderr = pipedStdout(() => stderrDone.future);

@@ -155,6 +155,7 @@ jobs:
       - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91  # v1.9.0
         with:
           sdk: "3.11.0"
+          cache: false
       - name: Prepare package copy
         run: cp -R packages/famon_core "${{ runner.temp }}/famon_core"
       - name: Install dependencies
@@ -190,6 +191,7 @@ jobs:
       - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91  # v1.9.0
         with:
           sdk: "3.11.0"
+          cache: false
       - name: Wait for pub.dev to index a matching famon_core
         run: |
           set -euo pipefail

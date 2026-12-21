@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:args/command_runner.dart';
+import 'package:famon/src/cli/event_selection_options.dart';
 import 'package:famon/src/config/shortcuts_config_loader.dart';
 import 'package:famon/src/keyboard/action_context.dart';
 import 'package:famon/src/keyboard/actions/action_registry.dart';
@@ -127,6 +128,7 @@ class MonitorCommand extends Command<int> {
             'Applies to both parameters and items.',
         valueHelp: 'PARAM_NAME',
       );
+    addHasParamOption(argParser);
   }
 
   @override
@@ -156,9 +158,9 @@ class MonitorCommand extends Command<int> {
   @override
   Future<int> run() async {
     final platformArg = argResults?['platform'] as String? ?? 'auto';
-    final hideEvents = (argResults?['hide'] as List<String>?) ?? <String>[];
-    final showOnlyEvents =
-        (argResults?['show-only'] as List<String>?) ?? <String>[];
+    final hideEvents = trimmedNames(this, 'hide');
+    final showOnlyEvents = trimmedNames(this, 'show-only');
+    final hasParamNames = trimmedNames(this, 'has-param').toSet();
     final showSuggestions = argResults?['suggestions'] as bool? ?? false;
     final showStats = argResults?['stats'] as bool? ?? false;
     final rawOutput = argResults?['raw'] as bool? ?? false;
@@ -168,11 +170,8 @@ class MonitorCommand extends Command<int> {
     final raiseLogLevels = argResults?['raise-log-levels'] as bool? ?? false;
     final noShortcuts = argResults?['no-shortcuts'] as bool? ?? false;
     final replay = argResults?['replay'] as bool? ?? true;
-    final globalParamNames =
-        ((argResults?['global-params'] as List<String>?) ?? <String>[]).toSet();
-    final showOnlyParamNames =
-        ((argResults?['show-only-params'] as List<String>?) ?? <String>[])
-            .toSet();
+    final globalParamNames = trimmedNames(this, 'global-params').toSet();
+    final showOnlyParamNames = trimmedNames(this, 'show-only-params').toSet();
     final initialHideGlobal =
         argResults?['hide-global-params'] as bool? ?? false;
     final initialHideEvent = argResults?['hide-event-params'] as bool? ?? false;
@@ -384,6 +383,7 @@ class MonitorCommand extends Command<int> {
               // even when the basic hide / show-only filter would
               // suppress it from display. Matches the historical
               // ordering in `MonitorCommand`'s pre-refactor loop.
+              sawRelevantLine = true;
               _eventCache.addFullEvent(event);
               if (EventFilterUtils.shouldSkipEvent(
                 event.eventName,
@@ -392,11 +392,14 @@ class MonitorCommand extends Command<int> {
               )) {
                 break;
               }
+              if (!hasAnyParam(event, hasParamNames)) {
+                break;
+              }
               if (!_isPaused) {
                 // Flush any buffered grouped output before printing.
-                _formatter.flushPending();
-                sawRelevantLine = true;
-                _formatter.formatAndPrint(event);
+                _formatter
+                  ..flushPending()
+                  ..formatAndPrint(event);
               }
             case LogDiscardedResult():
               // Unreachable: the pipeline only emits LogEventResult and

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:args/command_runner.dart';
+import 'package:famon/src/cli/event_selection_options.dart';
 import 'package:famon/src/platform/terminal.dart';
 import 'package:famon_core/famon_core.dart';
 import 'package:injectable/injectable.dart';
@@ -127,6 +128,7 @@ class FilteredMonitorCommand extends Command<int> {
             'Applies to both parameters and items.',
         valueHelp: 'PARAM_NAME',
       );
+    addHasParamOption(argParser);
   }
 
   @override
@@ -154,9 +156,9 @@ class FilteredMonitorCommand extends Command<int> {
   @override
   Future<int> run() async {
     // Parse arguments
-    final hideEvents = (argResults?['hide'] as List<String>?) ?? <String>[];
-    final showOnlyEvents =
-        (argResults?['show-only'] as List<String>?) ?? <String>[];
+    final hideEvents = trimmedNames(this, 'hide');
+    final showOnlyEvents = trimmedNames(this, 'show-only');
+    final hasParamNames = trimmedNames(this, 'has-param').toSet();
     final minFrequency = _parseIntOption('min-frequency');
     final maxFrequency = _parseIntOption('max-frequency');
     final limit = _parseIntOption('limit');
@@ -169,9 +171,11 @@ class FilteredMonitorCommand extends Command<int> {
     final noColor = argResults?['no-color'] as bool? ?? false;
     final rawOutput = argResults?['raw'] as bool? ?? false;
     final replay = argResults?['replay'] as bool? ?? true;
-    final showOnlyParamNames =
-        ((argResults?['show-only-params'] as List<String>?) ?? <String>[])
-            .toSet();
+    final showOnlyParamNames = trimmedNames(this, 'show-only-params').toSet();
+
+    if (statsOnly && hasParamNames.isNotEmpty) {
+      usageException('--has-param cannot be combined with --stats-only.');
+    }
 
     // Initialize formatter with runtime settings
     _formatter = EventFormatterService(
@@ -290,6 +294,11 @@ class FilteredMonitorCommand extends Command<int> {
             hideEvents,
             showOnlyEvents,
           )) {
+            return true;
+          }
+
+          // Keep only events that have one of the --has-param keys.
+          if (!hasAnyParam(enhancedEvent, hasParamNames)) {
             return true;
           }
 
